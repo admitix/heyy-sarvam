@@ -10,7 +10,10 @@ COPY . .
 # Baked in at build: the public origin (canonical URLs) and where /api/v1 is proxied when the site serves it.
 ARG NEXT_PUBLIC_SITE_URL=https://heyy.coach
 ARG API_INTERNAL_URL=https://api.heyy.coach/api/v1
-ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL API_INTERNAL_URL=$API_INTERNAL_URL NEXT_TELEMETRY_DISABLED=1
+# Stripe's publishable key (pk_live_… / pk_test_…) for embedded Checkout. Public by design; pass it with --build-arg.
+ARG NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=
+ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL API_INTERNAL_URL=$API_INTERNAL_URL \
+    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY NEXT_TELEMETRY_DISABLED=1
 RUN npx next build
 FROM node:22-slim
 WORKDIR /app

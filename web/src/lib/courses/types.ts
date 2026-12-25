@@ -32,7 +32,10 @@ export type CatalogueCourse = {
   weeks_ready: number;
   cover_url?: string | null;
 };
-export type Catalogue = { courses: CatalogueCourse[]; streams: { stream: Stream; n: number }[] };
+export type Catalogue = {
+  courses: CatalogueCourse[];
+  streams: { stream: Stream; n: number }[];
+};
 
 export type LiveCourse = {
   slug: string;
@@ -45,7 +48,14 @@ export type LiveCourse = {
 };
 
 export type LessonStatus = "planned" | "writing" | "ready" | "failed";
-export type CourseLessonRef = { n: number; slug: string; title: string; summary: string; minutes: number; status: LessonStatus };
+export type CourseLessonRef = {
+  n: number;
+  slug: string;
+  title: string;
+  summary: string;
+  minutes: number;
+  status: LessonStatus;
+};
 export type CourseWeek = {
   n: number;
   title: string;
@@ -56,7 +66,14 @@ export type CourseWeek = {
   has_practice?: boolean;
   lessons: CourseLessonRef[];
 };
-export type BuildEvent = { at: string; stage: string; text: string; lesson?: number; weeks?: string[]; lessons?: string[] };
+export type BuildEvent = {
+  at: string;
+  stage: string;
+  text: string;
+  lesson?: number;
+  weeks?: string[];
+  lessons?: string[];
+};
 export type CourseJob = {
   week_n: number;
   /** waiting: this account is building another course; it starts when that one finishes (`after`). */
@@ -86,7 +103,16 @@ export type CourseDetail = {
   cover_url?: string | null;
 };
 
-export type LessonKind = "objectives" | "short" | "mental" | "concepts" | "worked" | "field" | "myths" | "exercise" | "check";
+export type LessonKind =
+  | "objectives"
+  | "short"
+  | "mental"
+  | "concepts"
+  | "worked"
+  | "field"
+  | "myths"
+  | "exercise"
+  | "check";
 export type GeneratedSection = {
   kind: LessonKind;
   title: string;
@@ -107,7 +133,8 @@ export type CourseLesson = {
   objectives: string[];
   minutes: number;
   status: LessonStatus;
-  locked: null | "writing";
+  /** Why the viewer can't open it: still being written, needs a (free) account, or needs Pro. */
+  locked: null | "writing" | "signin" | "pro";
   sections?: GeneratedSection[];
   /** The site-wide key for this lesson (tutor positions, Hey Coach): "c-<course>/w<week>-<lesson>". */
   key: string;

@@ -1,7 +1,8 @@
 import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
-import { LearnerGuard, LearnerThrottlerGuard } from '../learner/learner.guard';
+import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, OptionalLearnerGuard } from '../learner/learner.guard';
+import { lockMessage, lockStatus } from '../../core/billing/gate';
 import { CourseNarrationService, isVoice } from './course-narration.service';
 import { CourseProgressService } from './course-progress.service';
 import { CoursesService } from './courses.service';
@@ -10,7 +11,8 @@ import { LANGUAGES } from '../../services/sarvam/sarvam';
 import { createContextLogger } from '../../logger/winston.logger';
 const log = createContextLogger('CoursesController');
 
-type Authed = { coachUser: { id: string } };
+type Authed = { coachUser: { id: string; account: boolean } };
+type MaybeAuthed = { coachUser?: { id: string; account: boolean } };
 /** A gate refusal from the progress service becomes the matching HTTP error. */
 function unwrap<T extends { ok: boolean }>(r: T | { ok: false; status: number; message: string }) {
     if (!r.ok) throw new HttpException((r as any).message, (r as any).status);
@@ -34,8 +36,9 @@ export class CoursesController {
     @Throttle({ default: { ttl: 60_000, limit: 30 } })
     async lessonDone(@Req() req: Authed, @Param('lesson') lesson: string) {
         if (!UUID.test(lesson)) throw new NotFoundException();
-        const r = await this.progress.lessonDone(req.coachUser.id, lesson);
+        const r = await this.progress.lessonDone(req.coachUser.id, lesson, req.coachUser.account);
         if (!r) throw new NotFoundException('No such lesson.');
+        if ('error' in r) throw new HttpException(lockMessage(r.error), lockStatus(r.error));
         return { message: 'Lesson done.', statusCode: HttpStatus.OK, data: r };
     }
 
@@ -50,7 +53,7 @@ export class CoursesController {
     }
 
     @Get(':slug/weeks/:week/practice')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 60 } })
     async practice(@Req() req: Authed, @Param() p: WeekParams) {
@@ -58,7 +61,7 @@ export class CoursesController {
     }
 
     @Post(':slug/weeks/:week/practice/drills/:drill')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 30 } })
     async drill(@Req() req: Authed, @Param() p: DrillParams, @Body() dto: AnswerDto) {
@@ -66,7 +69,7 @@ export class CoursesController {
     }
 
     @Post(':slug/weeks/:week/practice/:kind')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 10 } })
     async task(@Req() req: Authed, @Param() p: TaskParams, @Body() dto: AnswerDto) {
@@ -99,7 +102,7 @@ export class CoursesController {
     }
 
     @Post('requests')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 6 } })
     async request(@Req() req: Authed, @Body() dto: CourseRequestDto) {
@@ -141,9 +144,15 @@ export class CoursesController {
         return { message: 'Course.', statusCode: HttpStatus.OK, data };
     }
 
+    /**
+     * Read with the viewer's session when there is one (cookie, or the Bearer token the site's server forwards), so
+     * a locked lesson comes back as meta and `locked` instead of its sections.
+     */
     @Get(':slug/weeks/:week/lessons/:lesson')
-    async lesson(@Param() p: LessonParams, @Query() q: LangQuery) {
-        const data = await this.service.lesson(p.slug, p.week, p.lesson, q.lang ?? 'en-IN');
+    @UseGuards(OptionalLearnerGuard)
+    async lesson(@Req() req: MaybeAuthed, @Param() p: LessonParams, @Query() q: LangQuery, @Res({ passthrough: true }) res: Response) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        const data = await this.service.lesson(p.slug, p.week, p.lesson, q.lang ?? 'en-IN', req.coachUser);
         if (!data) throw new NotFoundException('No such lesson.');
         return { message: 'Lesson.', statusCode: HttpStatus.OK, data };
     }
@@ -152,10 +161,13 @@ export class CoursesController {
     @Get(':slug/weeks/:week/lessons/:lesson/translation')
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 20 } })
-    async translation(@Param() p: LessonParams, @Query() q: LangQuery) {
+    @UseGuards(OptionalLearnerGuard)
+    async translation(@Req() req: MaybeAuthed, @Param() p: LessonParams, @Query() q: LangQuery, @Res({ passthrough: true }) res: Response) {
         if (!q.lang || q.lang === 'en-IN') throw new NotFoundException('Choose a language.');
-        const data = await this.service.translation(p.slug, p.week, p.lesson, q.lang);
+        res.setHeader('Cache-Control', 'private, no-store');
+        const data = await this.service.translation(p.slug, p.week, p.lesson, q.lang, req.coachUser);
         if (!data) throw new NotFoundException('No such lesson.');
+        if ('locked' in data) throw new HttpException(lockMessage(data.locked), lockStatus(data.locked));
         return { message: 'Translation.', statusCode: HttpStatus.OK, data };
     }
 

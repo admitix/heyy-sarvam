@@ -8,6 +8,8 @@ import { gemmaSafety } from '../../core/courses/course-safety';
 import { CourseNarrationService } from './course-narration.service';
 import { CourseSpendService } from './course-spend.service';
 import { courseLessonKey } from '../../core/courses/course-tutor';
+import { AccessService } from '../../core/billing/access.service';
+import { type LessonLock, lessonLock, needsPro } from '../../core/billing/gate';
 import { readClarifyConfig } from '../coach_clarify/clarify.config';
 
 const log = createContextLogger('Courses');
@@ -41,6 +43,8 @@ export function slugify(s: string): string {
     );
 }
 const vec = (v: number[]) => `[${v.join(',')}]`;
+/** The viewer as the guards set it (request.coachUser). */
+export type Viewer = { id: string; account: boolean };
 
 @Injectable()
 export class CoursesService {
@@ -48,7 +52,15 @@ export class CoursesService {
         @InjectDataSource() private readonly db: DataSource,
         private readonly spend: CourseSpendService,
         private readonly narration: CourseNarrationService,
+        private readonly access: AccessService,
     ) {}
+
+    /** Why this viewer can't open a lesson, or null (gate.ts). Pro is only looked up when it matters. */
+    async lockFor(lesson: { status: string; week: number; n: number }, viewer?: Viewer): Promise<LessonLock> {
+        const account = Boolean(viewer?.account);
+        const pro = account && needsPro(lesson.week) ? await this.access.isPro(viewer!.id) : false;
+        return lessonLock(lesson, { account, pro });
+    }
 
     /* ── Asking for a course ───────────────────────────────────────────── */
 
@@ -78,13 +90,19 @@ export class CoursesService {
         }
 
         // Sarvam 105B allowed it; Gemma 4 (a second, independent model) must agree before anything is matched or written.
-        const [e, g] = await Promise.all([embed(`${t.title}. ${t.summary}`), gemmaSafety('course request', `${topic}\nNormalised: ${t.title}: ${t.summary}`)]);
+        const [e, g] = await Promise.all([
+            embed(`${t.title}. ${t.summary}`),
+            gemmaSafety('course request', `${topic}\nNormalised: ${t.title}: ${t.summary}`),
+        ]);
         usd += e.usd + g.usd;
         if (g.error) log.warn('gemma check unavailable', { err: g.error });
         if (!g.safe) {
             await this.log(userId, topic, { ...t, gemma: g }, null, 'declined', `gemma:${g.category}`, usd);
             log.info('course request declined by gemma', { userId, category: g.category });
-            return { status: 'declined', message: 'We can’t build a course on that topic. Try asking for a different subject.' };
+            return {
+                status: 'declined',
+                message: 'We can’t build a course on that topic. Try asking for a different subject.',
+            };
         }
         const match = await this.findMatch(t, e.vector, (x) => (usd += x));
         if (match) {
@@ -246,10 +264,21 @@ export class CoursesService {
                 [userId],
             );
             if (!next) return;
-            await m.query(`UPDATE course_requests SET outcome = 'generating', updated_at = now() WHERE id = $1`, [next.id]);
+            await m.query(`UPDATE course_requests SET outcome = 'generating', updated_at = now() WHERE id = $1`, [
+                next.id,
+            ]);
             await m.query(
                 `UPDATE course_jobs SET status = 'queued', stage = 'queued', events = events || $2::jsonb, updated_at = now() WHERE request_id = $1 AND status = 'waiting'`,
-                [next.id, JSON.stringify([{ at: new Date().toISOString(), stage: 'queued', text: 'Your other course is done. This one is starting.' }])],
+                [
+                    next.id,
+                    JSON.stringify([
+                        {
+                            at: new Date().toISOString(),
+                            stage: 'queued',
+                            text: 'Your other course is done. This one is starting.',
+                        },
+                    ]),
+                ],
             );
         });
     }
@@ -352,10 +381,10 @@ export class CoursesService {
     }
 
     /**
-     * One lesson's sections and its tutor plan, with narration in the learner's language. Every lesson is public, so
-     * the page renders on the server (and search engines can read it).
+     * One lesson's sections and its tutor plan, with narration in the learner's language. Who can open it is in
+     * gate.ts; a locked lesson returns its meta and the reason (`locked`), without sections or tutor plan.
      */
-    async lesson(slug: string, weekN: number, lessonSlug: string, lang = 'en-IN') {
+    async lesson(slug: string, weekN: number, lessonSlug: string, lang = 'en-IN', viewer?: Viewer) {
         const [row] = await this.db.query(
             `SELECT c.slug AS course_slug, c.title AS course_title, c.advice_banner, w.n AS week, w.title AS week_title,
                     l.id, l.n, l.slug, l.title, l.summary, l.objectives, l.minutes, l.status, l.sections, l.tutor
@@ -366,8 +395,13 @@ export class CoursesService {
         if (!row) return null;
         const { sections, tutor, id, ...rest } = row;
         // The key the site uses for this lesson's tutor positions and Hey Coach (course-lesson-context.ts).
-        const meta = { ...rest, key: courseLessonKey(row.course_slug, row.week, row.slug), tutor_ready: Boolean(tutor) };
-        if (row.status !== 'ready') return { ...meta, locked: 'writing' as const };
+        const meta = {
+            ...rest,
+            key: courseLessonKey(row.course_slug, row.week, row.slug),
+            tutor_ready: Boolean(tutor),
+        };
+        const locked = await this.lockFor(row, viewer);
+        if (locked) return { ...meta, locked };
         const apiBase = (process.env.API_PUBLIC_URL || readClarifyConfig().publicApiBase).replace(/\/+$/, '');
         const plan = tutor ? await this.narration.attach({ ...tutor, lesson: meta.key }, id, apiBase, lang) : null;
         return { ...meta, locked: null, sections, tutor: plan, lesson_id: id };
@@ -377,15 +411,26 @@ export class CoursesService {
      * The lesson's sections in another language. Sarvam Translate runs once per lesson and language; the result is
      * stored (course_translations) and served to every later learner. Code blocks are kept as they are.
      */
-    async translation(slug: string, weekN: number, lessonSlug: string, lang: string) {
+    async translation(
+        slug: string,
+        weekN: number,
+        lessonSlug: string,
+        lang: string,
+        viewer?: Viewer,
+    ): Promise<{ lang: string; title: string; sections: unknown[] } | { locked: Exclude<LessonLock, null> } | null> {
         if (!isLanguage(lang) || lang === 'en-IN') return null;
         const [row] = await this.db.query(
-            `SELECT l.id, l.course_id, l.title, l.sections FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id JOIN courses c ON c.id = l.course_id
+            `SELECT l.id, l.course_id, l.title, l.sections, l.n, l.status, w.n AS week FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id JOIN courses c ON c.id = l.course_id
              WHERE c.slug = $1 AND w.n = $2 AND l.slug = $3 AND l.status = 'ready' AND c.status <> 'hidden'`,
             [slug, weekN, lessonSlug],
         );
         if (!row) return null;
-        const [hit] = await this.db.query(`SELECT title, sections FROM course_translations WHERE lesson_id = $1 AND lang = $2`, [row.id, lang]);
+        const locked = await this.lockFor(row, viewer);
+        if (locked) return { locked };
+        const [hit] = await this.db.query(
+            `SELECT title, sections FROM course_translations WHERE lesson_id = $1 AND lang = $2`,
+            [row.id, lang],
+        );
         if (hit) return { lang, title: hit.title, sections: hit.sections };
         const key = `${row.id}/${lang}`;
         let p = this.translating.get(key);
@@ -398,7 +443,10 @@ export class CoursesService {
 
     private translating = new Map<string, Promise<{ lang: string; title: string; sections: unknown[] }>>();
 
-    private async translateLesson(row: { id: string; course_id: string; title: string; sections: any[] }, lang: string) {
+    private async translateLesson(
+        row: { id: string; course_id: string; title: string; sections: any[] },
+        lang: string,
+    ) {
         let chars = row.title.length;
         const tr = (text: string) => {
             chars += text.length;
@@ -412,7 +460,9 @@ export class CoursesService {
                 title: await tr(String(s.title ?? '')),
                 md: await tr(String(s.md ?? '')),
                 quiz: await Promise.all((s.quiz ?? []).map(async (q: any) => ({ q: await tr(q.q), a: await tr(q.a) }))),
-                myths: await Promise.all((s.myths ?? []).map(async (m: any) => ({ myth: await tr(m.myth), reality: await tr(m.reality) }))),
+                myths: await Promise.all(
+                    (s.myths ?? []).map(async (m: any) => ({ myth: await tr(m.myth), reality: await tr(m.reality) })),
+                ),
             });
         }
         const usd = translateUsd(chars);

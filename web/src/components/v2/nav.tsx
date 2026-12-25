@@ -3,7 +3,7 @@ import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Suspense } from "react";
 import { LanguagePicker } from "@/components/language-picker";
-import { AccountButton } from "@/components/account-button";
+import { AccountButton } from "./account";
 import { requestLang } from "@/lib/lang-server";
 import { Wordmark } from "./logo";
 import { NavMenu } from "./nav-menu";
@@ -11,7 +11,7 @@ import { ThemeToggle } from "./theme-toggle";
 
 /** The site's sections, for the header's current-page mark. */
 export type SiteArea =
-  "home" | "courses";
+  "home" | "courses" | "pricing";
 
 export type SiteLink = {
   href: string;
@@ -24,9 +24,10 @@ export type SiteLink = {
 export const SITE_LINKS: SiteLink[] = [
   { href: "/courses", label: "Courses", key: "courses", note: "Ask for any subject" },
   { href: "/#how", label: "How it works", key: "home" },
+  { href: "/pricing", label: "Pricing", key: "pricing" },
 ];
 
-/** The site header: sections, the learning language and the call to action. Below 1024 px the sections move into a menu. */
+/** The site header: sections, the learning language, the account and the call to action. Below 1024 px the sections move into a menu. */
 export async function Nav({ active }: { active?: SiteArea }) {
   const lang = await requestLang();
   return (
@@ -72,7 +73,10 @@ export async function Nav({ active }: { active?: SiteArea }) {
             <Suspense>
               <LanguagePicker current={lang} />
             </Suspense>
-            <AccountButton />
+            {/* On phones the account lives in the menu, so the bar keeps room for the call to action. */}
+            <div className="hidden sm:block">
+              <AccountButton />
+            </div>
             <Link
               href="/#ask"
               className="lv2-cta group flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-[14px] font-semibold sm:px-4"

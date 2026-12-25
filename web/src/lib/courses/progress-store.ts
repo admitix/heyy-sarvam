@@ -2,9 +2,9 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { PUBLIC_API } from "@/lib/api-base";
-import { coachFetch, hasCoachSession } from "@/lib/session";
+import { coachFetch } from "@/lib/session";
 
-/** One learner's progress on one course: GET /courses/:slug/progress (signed in only). */
+/** One learner's progress on one course: GET /courses/:slug/progress (the learner cookie, signed in or not). */
 export type WeekProgressRow = { week: number; percent: number; done: string[]; lessons: string[] };
 export type CourseProgress = { weeks: WeekProgressRow[]; pro: boolean };
 
@@ -18,7 +18,6 @@ const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
 export function loadCourseProgress(slug: string, force = false): Promise<void> {
-  if (!hasCoachSession()) return Promise.resolve();
   if (!force && (cache.has(slug) || inflight.has(slug))) return inflight.get(slug) ?? Promise.resolve();
   const p = coachFetch(`${PUBLIC_API}/courses/${encodeURIComponent(slug)}/progress`)
     .then((r) => (r.ok ? r.json() : null))

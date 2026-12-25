@@ -9,7 +9,8 @@
  * only if Hey Coach paused it.
  *
  * Without a microphone, "Ask" opens the board with a text box. Answers are in the learner's language (`lang`), or the
- * language they spoke in when it is "auto".
+ * language they spoke in when it is "auto". Signed-out learners see a sign-in link instead of the mic (answers are
+ * saved per account and capped per day); the tutor itself needs no account.
  */
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -82,12 +83,22 @@ export function HeyCoach({
 
   useEffect(() => {
     setMounted(true);
-    const s = hasSession();
-    setSigned(s);
-    if (s)
-      clarifyStatus()
-        .then(setStatus)
-        .catch((e) => e instanceof ClarifyError && e.kind === "signed-out" && setSigned(false));
+    let live = true;
+    void hasSession().then((s) => {
+      if (!live) return;
+      setSigned(s);
+      if (s)
+        clarifyStatus()
+          .then((st) => {
+            if (!live) return;
+            setStatus(st);
+            if (st.signedIn === false) setSigned(false);
+          })
+          .catch((e) => live && e instanceof ClarifyError && e.kind === "signed-out" && setSigned(false));
+    });
+    return () => {
+      live = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -314,15 +325,22 @@ export function HeyCoach({
   }, [available, signed, mic, micError, notes.length, voice]);
   const actionsRef = useRef({ toggleMic: () => {}, ask: () => {}, openNotes: () => {}, setupVoice: () => {} });
   useEffect(() => {
+    // Hey Coach needs an account (answers are saved to it): signed-out learners go to sign in and come back here.
+    const toLogin = () => {
+      window.location.href = `/login?redirect=${encodeURIComponent(pathname || "/")}`;
+    };
     actionsRef.current = {
       toggleMic: () => {
+        if (!signed) return toLogin();
         if (isMicOn(mic) || mic === "loading") stopMic();
         else void startMic();
       },
       ask: () => {
+        if (!signed) return toLogin();
         onAsk();
       },
       openNotes: () => {
+        if (!signed) return toLogin();
         setNotesOpen(true);
         void refreshNotes();
       },

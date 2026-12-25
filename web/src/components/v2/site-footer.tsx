@@ -32,6 +32,11 @@ export function SiteFooter() {
               </Link>
             </li>
             <li>
+              <Link href="/pricing" className={LINK_CLASS}>
+                Pricing
+              </Link>
+            </li>
+            <li>
               <a href="https://github.com/admitix/heyy-sarvam" rel="noopener" className={LINK_CLASS}>
                 Source on GitHub
               </a>

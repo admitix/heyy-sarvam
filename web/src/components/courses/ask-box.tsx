@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, m } from "motion/react";
 import { ArrowRight, Loader2, Sparkles } from "lucide-react";
 import { PUBLIC_API } from "@/lib/api-base";
-import { coachFetch } from "@/lib/session";
+import { coachFetch, coachMe } from "@/lib/session";
 import type { RequestResult } from "@/lib/courses/types";
 import { cn } from "@/lib/utils";
 
@@ -53,6 +53,12 @@ export function AskBox({ size = "lg", autoFocus = false, id = "ask" }: { size?: 
       setNote({ tone: "warn", text: "Tell us a little more: a subject, a skill or a goal." });
       return;
     }
+    // Asking for a course needs a (free) account: sign up first, then come back with the topic filled in.
+    const back = `/?ask=${encodeURIComponent(value)}#${id}`;
+    if (!(await coachMe())) {
+      router.push(`/signup?redirect=${encodeURIComponent(back)}`);
+      return;
+    }
     setBusy(true);
     setNote(null);
     try {
@@ -61,6 +67,10 @@ export function AskBox({ size = "lg", autoFocus = false, id = "ask" }: { size?: 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ topic: value.slice(0, 200) }),
       });
+      if (res.status === 401) {
+        router.push(`/login?redirect=${encodeURIComponent(back)}`);
+        return;
+      }
       if (res.status === 429) {
         setNote({ tone: "warn", text: "Slow down a little. Try again in a minute." });
         return;

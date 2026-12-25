@@ -4,6 +4,7 @@ import {
     Controller,
     Delete,
     Get,
+    HttpException,
     HttpStatus,
     NotFoundException,
     Param,
@@ -12,14 +13,16 @@ import {
     Req,
     Res,
     UploadedFile,
-        UseGuards,
+    UseGuards,
     UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
 import { createContextLogger } from 'src/logger/winston.logger';
-import { LearnerGuard, LearnerThrottlerGuard } from '../learner/learner.guard';
+import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, SignInMessage } from '../learner/learner.guard';
+import { AccessService } from '../../core/billing/access.service';
+import { lessonKeyWeek, needsPro } from '../../core/billing/gate';
 import { readClarifyConfig } from './clarify.config';
 import { ClarifyEvent, CoachClarifyService, isRefusal } from './coach-clarify.service';
 import { ClarifyAskDto, ClarifyFeedbackDto, ClarifyNotesQueryDto, ClarifyTextNoteDto, NoteIdParam } from './dto/clarify.dto';
@@ -35,21 +38,28 @@ const AUDIO_TYPES = /^(audio\/(webm|ogg|mp4|mpeg|wav|x-wav|aac|x-m4a|mp4a-latm)|
  * POST /ask is a server-sent-event stream (stage, transcript, then declined | result | error), because a new
  * clarification takes 15 to 40 seconds. Refusals that need no model call (401, 429, 503, daily cap) are plain JSON.
  * Errors are written with res.status(), never thrown as 500s, so the global filter never mails the learner's question.
+ *
+ * Asking and notes need an account; on lessons from week 2 they need Pro (402).
  */
 @Controller('coach/clarify')
+@SignInMessage('Sign in to ask Hey Coach.')
 export class CoachClarifyController {
-    constructor(private readonly service: CoachClarifyService) {}
+    constructor(
+        private readonly service: CoachClarifyService,
+        private readonly access: AccessService,
+    ) {}
 
     @Get('status')
     @UseGuards(LearnerGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 30 } })
-    async status(@Req() req: { coachUser: { id: string } }) {
-        return { message: 'Hey Coach status.', statusCode: HttpStatus.OK, data: await this.service.status(req.coachUser.id) };
+    async status(@Req() req: { coachUser: { id: string; account: boolean } }) {
+        const data = { ...(await this.service.status(req.coachUser.id)), signedIn: req.coachUser.account };
+        return { message: 'Hey Coach status.', statusCode: HttpStatus.OK, data };
     }
 
     @Post('ask')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: () => readClarifyConfig().rpm } })
     @UseInterceptors(
@@ -120,7 +130,7 @@ export class CoachClarifyController {
     }
 
     @Get('notes')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 60 } })
     async notes(@Req() req: { coachUser: { id: string } }, @Query() q: ClarifyNotesQueryDto) {
@@ -128,17 +138,21 @@ export class CoachClarifyController {
     }
 
     @Post('notes')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 20 } })
     async addNote(@Req() req: { coachUser: { id: string } }, @Body() dto: ClarifyTextNoteDto) {
+        const week = lessonKeyWeek(dto.lessonKey);
+        if (week && needsPro(week) && !(await this.access.isPro(req.coachUser.id))) {
+            throw new HttpException('Notes on this lesson come with Pro.', HttpStatus.PAYMENT_REQUIRED);
+        }
         const saved = await this.service.addText(req.coachUser.id, dto.lessonKey, dto.chapterId ?? null, dto.text);
         if (!saved) throw new BadRequestException('Notes are not available on this lesson, or you have too many.');
         return { message: 'Note saved.', statusCode: HttpStatus.CREATED, data: saved };
     }
 
     @Delete('notes/:id')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 30 } })
     async removeNote(@Req() req: { coachUser: { id: string } }, @Param() p: NoteIdParam) {
@@ -147,7 +161,7 @@ export class CoachClarifyController {
     }
 
     @Post('notes/:id/feedback')
-    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 30 } })
     async feedback(@Req() req: { coachUser: { id: string } }, @Param() p: NoteIdParam, @Body() dto: ClarifyFeedbackDto) {

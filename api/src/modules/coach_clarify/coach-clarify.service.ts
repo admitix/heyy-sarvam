@@ -1,4 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { AccessService } from '../../core/billing/access.service';
+import { lessonKeyWeek, needsPro } from '../../core/billing/gate';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomUUID } from 'crypto';
 import { createContextLogger } from 'src/logger/winston.logger';
@@ -87,6 +89,7 @@ export class CoachClarifyService {
     constructor(
         @InjectDataSource() private readonly db: DataSource,
         private readonly usage: ClarifyUsageService,
+        private readonly access: AccessService,
     ) {}
 
     get cfg(): ClarifyConfig {
@@ -145,6 +148,10 @@ export class CoachClarifyService {
             );
         const lesson = await this.lessonFor(input.lessonKey);
         if (!lesson) return refuse(HttpStatus.BAD_REQUEST, 'lesson', 'Hey Coach is not available on this lesson yet.');
+        // Same rule as the lesson page: from week 2, Pro. Checked before any usage is taken.
+        const week = lessonKeyWeek(input.lessonKey);
+        if (week && needsPro(week) && !(await this.access.isPro(userId)))
+            return refuse(HttpStatus.PAYMENT_REQUIRED, 'pro', 'Hey Coach on this lesson comes with Pro.');
         const chapterId = chapterOf(lesson, input.chapterId)?.id ?? null;
         const text = (input.text ?? '').trim();
         if (!input.audio && !text) return refuse(HttpStatus.BAD_REQUEST, 'empty', 'Ask a question first.');

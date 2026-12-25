@@ -2,12 +2,13 @@ import type { MetadataRoute } from "next";
 import { SITE_URL } from "@/lib/site";
 import { getCatalogue, getCourse } from "@/lib/courses/api";
 export const dynamic = "force-dynamic";
-/** The home page, the catalogue, every course and every ready lesson. */
+/** The home page, the catalogue, pricing, every course and every ready lesson. */
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
   const out: MetadataRoute.Sitemap = [
     { url: `${SITE_URL}/`, lastModified: now, changeFrequency: "daily", priority: 1 },
     { url: `${SITE_URL}/courses`, lastModified: now, changeFrequency: "daily", priority: 0.9 },
+    { url: `${SITE_URL}/pricing`, changeFrequency: "monthly", priority: 0.5 },
   ];
   const cat = await getCatalogue({ limit: 120 });
   for (const c of cat?.courses ?? []) {

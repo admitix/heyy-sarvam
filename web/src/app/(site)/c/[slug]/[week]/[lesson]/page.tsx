@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, ArrowRight, Languages, PenLine } from "lucide-react";
+import { ArrowLeft, ArrowRight, Languages, Lock, PenLine } from "lucide-react";
 import { Nav } from "@/components/v2/nav";
 import { SiteFooter } from "@/components/v2/site-footer";
 import { AdviceBanner, GeneratedSectionBlock, sectionId } from "@/components/courses/lesson-view";
@@ -11,6 +11,8 @@ import { LANGUAGES, htmlLang } from "@/lib/lang";
 import { CourseTutor, TutorPending } from "@/components/courses/course-tutor";
 import { BuildPill, LessonCompleted, LessonDone } from "@/components/courses/progress";
 import "../../../../heyy.css";
+// Per viewer (the lesson opens by account and plan): rendered on every request, never cached
+// (Next sends private, no-store for dynamic pages).
 export const dynamic = "force-dynamic";
 const SLUG = /^[a-z0-9-]{1,120}$/;
 type Props = {
@@ -57,6 +59,7 @@ export default async function CourseLessonPage({ params, searchParams }: Props) 
   const i = flat.findIndex((x) => x.week === l.week && x.slug === l.slug);
   const prev = i > 0 ? flat[i - 1] : null;
   const next = i >= 0 && i < flat.length - 1 ? flat[i + 1] : null;
+  const here = `/c/${l.course_slug}/${l.week}/${l.slug}`;
   const teach = !l.locked && l.tutor && l.lesson_id ? l.tutor : null;
   return (
     <>
@@ -91,7 +94,7 @@ export default async function CourseLessonPage({ params, searchParams }: Props) 
             )}
           </header>
           {l.locked ? (
-            <Writing slug={l.course_slug} />
+            <Locked l={l} here={here} />
           ) : (
             <>
               <nav aria-label="On this page" className="mb-10 flex flex-wrap gap-2">
@@ -155,14 +158,48 @@ export default async function CourseLessonPage({ params, searchParams }: Props) 
     </>
   );
 }
-function Writing({ slug }: { slug: string }) {
+function Locked({ l, here }: { l: NonNullable<Awaited<ReturnType<typeof getLesson>>>; here: string }) {
+  const box = "rounded-[var(--lv2-r-lg)] border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] p-6 shadow-[var(--lv2-elev-stamp)] sm:p-8";
+  if (l.locked === "writing")
+    return (
+      <div className={box}>
+        <PenLine aria-hidden className="heyy-scribble text-[var(--lv2-ember)]" />
+        <p className="mt-3 text-[18px] font-semibold text-[var(--lv2-ink)]">This lesson is being written right now.</p>
+        <Link href={`/c/${l.course_slug}`} className="mt-4 inline-flex font-semibold underline underline-offset-2">
+          Watch the build
+        </Link>
+      </div>
+    );
+  const pro = l.locked === "pro";
   return (
-    <div className="rounded-[var(--lv2-r-lg)] border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] p-6 shadow-[var(--lv2-elev-stamp)] sm:p-8">
-      <PenLine aria-hidden className="heyy-scribble text-[var(--lv2-ember)]" />
-      <p className="mt-3 text-[18px] font-semibold text-[var(--lv2-ink)]">This lesson is being written right now.</p>
-      <Link href={`/c/${slug}`} className="mt-4 inline-flex font-semibold underline underline-offset-2">
-        Watch the build
+    <div className={box}>
+      <Lock aria-hidden className="text-[var(--lv2-ember)]" />
+      <p className="mt-3 text-[20px] font-semibold text-[var(--lv2-ink)]">
+        {pro ? "This week is part of Pro." : "Create a free account to keep going."}
+      </p>
+      <p className="mt-2 text-[var(--lv2-ink-2)]">
+        {pro
+          ? "Pro opens every week of every course, with the tutor, Hey Coach and graded practice."
+          : "A free account opens all of week 1, the tutor and Hey Coach. No card needed."}{" "}
+        You&rsquo;ll learn to:
+      </p>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-[var(--lv2-ink-2)]">
+        {l.objectives.map((o) => (
+          <li key={o}>{o}</li>
+        ))}
+      </ul>
+      <Link
+        href={pro ? "/pricing#plans" : `/signup?redirect=${encodeURIComponent(here)}`}
+        className="mt-6 inline-flex h-12 items-center rounded-[14px] bg-[var(--lv2-ink)] px-5 font-semibold text-[var(--lv2-paper)] hover:bg-[var(--lv2-ember)]"
+      >
+        {pro ? "See plans" : "Create a free account"}
       </Link>
+      <p className="mt-3 text-[14px] text-[var(--lv2-muted)]">
+        {pro ? "Already have Pro? " : "Already have an account? "}
+        <Link href={`/login?redirect=${encodeURIComponent(here)}`} className="underline">
+          Log in
+        </Link>
+      </p>
     </div>
   );
 }

@@ -1,16 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, m } from "motion/react";
 import { ArrowRight, Check, PenLine, Sparkles } from "lucide-react";
 import { PUBLIC_API } from "@/lib/api-base";
-import { coachFetch, hasCoachSession } from "@/lib/session";
+import { coachFetch } from "@/lib/session";
 import type { CourseDetail } from "@/lib/courses/types";
 import { cn } from "@/lib/utils";
 import { isLessonDone, markLessonDone, useCourseProgress } from "@/lib/courses/progress-store";
 
-export type NextWeek = { week: number; status: "ready" | "started" | "writing" | "locked" | "last" } | null;
+export type NextWeek = { week: number; status: "ready" | "started" | "writing" | "pro" | "locked" | "last" } | null;
 export type WeekProgress = { percent: number; done: string[]; items: string[]; next: NextWeek };
 
 /** A progress ring that animates to `pct`. */
@@ -45,11 +45,11 @@ export function nextWeekText(n: NextWeek): { text: string; href?: string; cta?: 
   if (n.status === "started") return { text: `You passed 80% of this week. We are writing week ${n.week} for you now.` };
   if (n.status === "writing") return { text: `Week ${n.week} is being written. It will be ready soon.` };
   if (n.status === "ready") return { text: `Week ${n.week} is ready for you.` };
+  if (n.status === "pro") return { text: `You passed 80% of this week. Week ${n.week} and the rest of the course come with Pro.`, href: "/pricing", cta: "See Pro" };
   if (n.status === "last") return { text: "This is the last week of the course." };
   return { text: `Finish 80% of this week to unlock week ${n.week}.` };
 }
 
-const noSubscribe = () => () => undefined;
 
 /** "I've finished this lesson": records it, then shows the week's progress and what happens next. */
 export function LessonDone({ lessonId, practiceHref, slug, week, lessonSlug }: { lessonId: string; practiceHref: string; slug: string; week: number; lessonSlug: string }) {
@@ -60,8 +60,6 @@ export function LessonDone({ lessonId, practiceHref, slug, week, lessonSlug }: {
   const earlier = state === "idle" && isLessonDone(learner, week, lessonSlug);
   const shown = earlier ? "done" : state;
   const percent = p?.percent ?? learner?.weeks.find((w) => w.week === week)?.percent ?? 0;
-  // Read the session after hydration only: the server never knows it, so it renders signed out.
-  const signedIn = useSyncExternalStore(noSubscribe, hasCoachSession, () => false);
   const done = async () => {
     setState("saving");
     try {
@@ -88,7 +86,7 @@ export function LessonDone({ lessonId, practiceHref, slug, week, lessonSlug }: {
             <button
               type="button"
               onClick={() => void done()}
-              disabled={state === "saving" || !signedIn}
+              disabled={state === "saving"}
               className="inline-flex h-12 items-center gap-2 rounded-[14px] bg-[var(--lv2-ink)] px-5 font-semibold text-[var(--lv2-paper)] transition hover:bg-[var(--lv2-moss)] disabled:opacity-60"
             >
               <Check aria-hidden size={18} /> {state === "saving" ? "Saving" : "Mark as done"}

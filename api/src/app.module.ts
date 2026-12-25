@@ -10,7 +10,8 @@ import { CoursesModule } from './modules/courses/courses.module';
 import { HealthController } from './modules/health/health.controller';
 import { LearnerModule } from './modules/learner/learner.module';
 import { SiteThrottlerGuard } from './modules/learner/site-throttler.guard';
-import { AccountModule } from './modules/account/account.module';
+import { AccountModule } from './core/account/account.module';
+import { BillingModule } from './core/billing/billing.module';
 
 @Module({
     controllers: [HealthController],
@@ -40,6 +41,7 @@ import { AccountModule } from './modules/account/account.module';
         }),
         LearnerModule,
         AccountModule,
+        BillingModule,
         CoachClarifyModule,
         CoursesModule,
     ],

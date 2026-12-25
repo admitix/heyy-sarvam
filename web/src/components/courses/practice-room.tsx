@@ -38,9 +38,20 @@ export function PracticeRoom({ slug, week }: { slug: string; week: number }) {
     return (
       <div className="rounded-[var(--lv2-r-lg)] border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] p-8">
         <p className="text-[18px] font-semibold">{err.message}</p>
-        <Link href={`/c/${slug}`} className="mt-4 inline-flex h-11 items-center rounded-[14px] bg-[var(--lv2-ink)] px-5 font-semibold text-[var(--lv2-paper)]">
-          Back to the course
+        <Link
+          href={err.status === 402 ? "/pricing" : err.status === 401 ? `/signup?redirect=${encodeURIComponent(`/c/${slug}/${week}/practice`)}` : `/c/${slug}`}
+          className="mt-4 inline-flex h-11 items-center rounded-[14px] bg-[var(--lv2-ink)] px-5 font-semibold text-[var(--lv2-paper)]"
+        >
+          {err.status === 402 ? "See Pro" : err.status === 401 ? "Create a free account" : "Back to the course"}
         </Link>
+        {err.status === 401 && (
+          <p className="mt-3 text-[14px] text-[var(--lv2-muted)]">
+            Already have one?{" "}
+            <Link href={`/login?redirect=${encodeURIComponent(`/c/${slug}/${week}/practice`)}`} className="underline">
+              Log in
+            </Link>
+          </p>
+        )}
       </div>
     );
   if (!d) return <p className="lv2-mono text-[13px] uppercase text-[var(--lv2-muted)]">Loading practice…</p>;

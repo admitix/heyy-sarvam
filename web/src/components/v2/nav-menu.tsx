@@ -1,18 +1,21 @@
 "use client";
 
 /**
- * The site header's menu below 1024 px: a button that opens every section of the site.
+ * The site header's menu below 1024 px: a button that opens every section of the site, plus Sign in or Billing.
  * Keyboard: Escape closes it and puts focus back on the button; it also closes when the page changes.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, X } from "lucide-react";
+import { loginHref } from "@/lib/auth-api";
+import { signOut, useCoachUser } from "@/lib/session";
 import type { SiteLink } from "./nav";
 
 export function NavMenu({ links, active }: { links: SiteLink[]; active?: string }) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
+  const account = useCoachUser();
   const [shownFor, setShownFor] = useState(pathname);
   const button = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -76,6 +79,36 @@ export function NavMenu({ links, active }: { links: SiteLink[]; active?: string 
               </Link>
             </li>
           ))}
+          <li className="mt-1 border-t border-[var(--lv2-line)] pt-1">
+            {account ? (
+              <>
+                <Link
+                  href="/billing"
+                  className="flex items-baseline justify-between gap-3 rounded-xl px-3 py-3 text-[15px] font-medium text-[var(--lv2-ink-2)] hover:bg-[var(--lv2-paper-2)] hover:text-[var(--lv2-ink)]"
+                >
+                  Billing
+                  <span className="truncate text-[12.5px] font-normal text-[var(--lv2-muted)]">{account.email}</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await signOut();
+                    window.location.reload();
+                  }}
+                  className="flex w-full rounded-xl px-3 py-3 text-left text-[15px] font-medium text-[var(--lv2-ink-2)] hover:bg-[var(--lv2-paper-2)] hover:text-[var(--lv2-ink)]"
+                >
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <Link
+                href={loginHref(pathname || "/")}
+                className="flex rounded-xl px-3 py-3 text-[15px] font-medium text-[var(--lv2-ink-2)] hover:bg-[var(--lv2-paper-2)] hover:text-[var(--lv2-ink)]"
+              >
+                Sign in
+              </Link>
+            )}
+          </li>
         </ul>
       </div>
     </>

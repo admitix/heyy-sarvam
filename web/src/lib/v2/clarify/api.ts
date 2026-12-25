@@ -5,11 +5,7 @@
  * voice (Bulbul). Types mirror the backend's ClarificationView (board/board.ts after sanitise()).
  */
 import { PUBLIC_API } from "@/lib/api-base";
-import {
-  clearCoachAuth,
-  coachFetch,
-  hasCoachSession,
-} from "@/lib/session";
+import { clearCoachAuth, coachFetch, coachMe } from "@/lib/session";
 
 export type Icon =
   | "person"
@@ -137,12 +133,14 @@ export type ClarifyStatus = {
   courses?: boolean;
   asksLeft: number;
   newLeft: number;
+  /** Hey Coach needs an account: false for a signed-out visitor. */
+  signedIn?: boolean;
 };
 
 export class ClarifyError extends Error {
   constructor(
     message: string,
-    readonly kind: "signed-out" | "limit" | "wait" | "unavailable" | "error",
+    readonly kind: "signed-out" | "pro" | "limit" | "wait" | "unavailable" | "error",
   ) {
     super(message);
   }
@@ -150,7 +148,8 @@ export class ClarifyError extends Error {
 
 const BASE = `${PUBLIC_API}/coach/clarify`;
 
-export const signedIn = () => hasCoachSession();
+/** Whether the visitor is signed in (GET /coach-auth/me, once per page). */
+export const signedIn = async () => Boolean(await coachMe());
 
 async function failure(res: Response): Promise<ClarifyError> {
   let j: Record<string, unknown> = {};
@@ -164,6 +163,8 @@ async function failure(res: Response): Promise<ClarifyError> {
     clearCoachAuth();
     return new ClarifyError("Sign in to ask Hey Coach.", "signed-out");
   }
+  if (res.status === 402)
+    return new ClarifyError(msg ?? "Hey Coach on this week comes with Pro.", "pro");
   if (res.status === 429)
     return j.code === "daily_limit"
       ? new ClarifyError(

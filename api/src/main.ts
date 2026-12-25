@@ -9,6 +9,7 @@ import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { createContextLogger } from './logger/winston.logger';
 import { learnerSecret } from './modules/learner/learner-session';
+import { jwtSecret } from './core/account/coach-session';
 import { getAllowedOrigins } from './utils/cors-origins';
 
 const log = createContextLogger('Bootstrap');
@@ -16,9 +17,11 @@ const log = createContextLogger('Bootstrap');
 async function bootstrap() {
     // Fail fast on missing secrets instead of serving a half-working API.
     learnerSecret();
+    jwtSecret();
+    if (!process.env.JWT_SECRET) log.warn('JWT_SECRET is not set: account sessions use a development-only secret.');
     if (!process.env.SARVAM_API_KEY) log.warn('SARVAM_API_KEY is not set: every Sarvam call will answer 503.');
 
-    const app = await NestFactory.create<NestExpressApplication>(AppModule);
+    const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
 
     // On Cloud Run: viewer -> Google load balancer -> Cloud Run. Counting hops from the right means a client-sent
     // X-Forwarded-For cannot spoof req.ip (which the rate limiter keys on).
@@ -37,14 +40,22 @@ async function bootstrap() {
         }),
     );
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
-    app.use(json({ limit: '1mb' }));
+    // The Stripe webhook's signature is over the exact bytes, so that route keeps the raw body (req.rawBody).
+    app.use(
+        json({
+            limit: '1mb',
+            verify: (req: any, _res, buf) => {
+                if (String(req.originalUrl ?? '').startsWith('/api/v1/coach-payment/webhook')) req.rawBody = buf;
+            },
+        }),
+    );
     app.use(urlencoded({ extended: false, limit: '256kb' }));
     app.setGlobalPrefix('api/v1');
     app.enableCors({
         origin: getAllowedOrigins(),
         credentials: true,
         methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-        allowedHeaders: ['Content-Type', 'Accept', 'X-Coach-Session'],
+        allowedHeaders: ['Content-Type', 'Accept', 'Authorization', 'X-Coach-Session'],
     });
     app.enableShutdownHooks();
 

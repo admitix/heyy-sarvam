@@ -8,6 +8,7 @@ import { ArrowRight, Check, ClipboardCheck, Clock, Lock, PenLine, Play, Search, 
 import { PUBLIC_API } from "@/lib/api-base";
 import type { BuildEvent, CourseDetail, CourseLessonRef, CourseWeek } from "@/lib/courses/types";
 import { cn } from "@/lib/utils";
+import { useEntitlement } from "@/lib/billing/client";
 import { isLessonDone, useCourseProgress } from "@/lib/courses/progress-store";
 
 const POLL_MS = 3000;
@@ -371,6 +372,9 @@ const LEVEL_TONE: Record<CourseWeek["level"], string> = {
 function WeekRow({ c, w, pct }: { c: CourseDetail; w: CourseWeek; pct?: number }) {
   const [open, setOpen] = useState(w.n === 1);
   const learner = useCourseProgress(c.slug);
+  const pro = w.n > 1;
+  // A Pro learner sees weeks 2 onward as theirs, not locked.
+  const { pro: hasPro } = useEntitlement();
   return (
     <li className="rounded-[var(--lv2-r-lg)] border border-[var(--lv2-line)] bg-[var(--lv2-card)]">
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-start gap-4 p-4 text-left sm:p-5">
@@ -379,7 +383,17 @@ function WeekRow({ c, w, pct }: { c: CourseDetail; w: CourseWeek; pct?: number }
           <span className="flex flex-wrap items-center gap-2">
             <span className="text-[17px] font-semibold text-[var(--lv2-ink)]">{w.title}</span>
             <span className={cn("lv2-mono rounded-md px-1.5 py-0.5 text-[10px] uppercase", LEVEL_TONE[w.level])}>{w.level}</span>
-            <span className="lv2-mono rounded-md bg-[var(--lv2-ink)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--lv2-paper)]">Open to all</span>
+            {pro && hasPro ? (
+              <span className="lv2-mono inline-flex items-center gap-1 rounded-md bg-[rgb(var(--lv2-volt-rgb)/0.35)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--lv2-ink)]">
+                <Check aria-hidden size={10} /> In your plan
+              </span>
+            ) : pro ? (
+              <span className="lv2-mono inline-flex items-center gap-1 rounded-md border border-[var(--lv2-line)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--lv2-muted)]">
+                <Lock aria-hidden size={10} /> Pro
+              </span>
+            ) : (
+              <span className="lv2-mono rounded-md bg-[var(--lv2-ink)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--lv2-paper)]">Free</span>
+            )}
           </span>
           <span className="mt-1 block text-[14px] text-[var(--lv2-ink-2)]">{w.summary}</span>
           {pct !== undefined && pct > 0 && (
@@ -445,7 +459,7 @@ function WeekRow({ c, w, pct }: { c: CourseDetail; w: CourseWeek; pct?: number }
                 ))}
               </ul>
               <p className="text-[13px] text-[var(--lv2-muted)]">
-                {w.n > 1 ? "We write this week when a learner finishes 80% of the week before." : "Lessons are written next."}
+                {pro && hasPro ? "We write this week for you when you finish 80% of the week before." : pro ? "Pro week. We write it when a Pro learner finishes 80% of the week before." : "Lessons are written next."}
               </p>
             </div>
           )}
