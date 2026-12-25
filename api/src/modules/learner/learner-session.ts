@@ -66,6 +66,14 @@ export function readCookie(req: Request, name = LEARNER_COOKIE): string | null {
     return null;
 }
 
+export function clearLearnerCookie(res: Response) {
+    res.clearCookie(LEARNER_COOKIE, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+    });
+}
 export function setLearnerCookie(res: Response, id: string) {
     res.cookie(LEARNER_COOKIE, encodeLearner(id), {
         httpOnly: true,

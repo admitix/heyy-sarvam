@@ -3,6 +3,7 @@ import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Suspense } from "react";
 import { LanguagePicker } from "@/components/language-picker";
+import { AccountButton } from "@/components/account-button";
 import { requestLang } from "@/lib/lang-server";
 import { Wordmark } from "./logo";
 import { NavMenu } from "./nav-menu";
@@ -71,6 +72,7 @@ export async function Nav({ active }: { active?: SiteArea }) {
             <Suspense>
               <LanguagePicker current={lang} />
             </Suspense>
+            <AccountButton />
             <Link
               href="/#ask"
               className="lv2-cta group flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-[14px] font-semibold sm:px-4"

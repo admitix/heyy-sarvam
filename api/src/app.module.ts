@@ -2,13 +2,15 @@ import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CustomExceptionFilter } from './exceptions.filter';
 import { CoachClarifyModule } from './modules/coach_clarify/coach-clarify.module';
 import { CoursesModule } from './modules/courses/courses.module';
 import { HealthController } from './modules/health/health.controller';
 import { LearnerModule } from './modules/learner/learner.module';
+import { SiteThrottlerGuard } from './modules/learner/site-throttler.guard';
+import { AccountModule } from './modules/account/account.module';
 
 @Module({
     controllers: [HealthController],
@@ -37,12 +39,13 @@ import { LearnerModule } from './modules/learner/learner.module';
             logging: false,
         }),
         LearnerModule,
+        AccountModule,
         CoachClarifyModule,
         CoursesModule,
     ],
     providers: [
         { provide: APP_FILTER, useClass: CustomExceptionFilter },
-        { provide: APP_GUARD, useClass: ThrottlerGuard },
+        { provide: APP_GUARD, useClass: SiteThrottlerGuard },
     ],
 })
 export class AppModule {}

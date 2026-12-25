@@ -1,0 +1,12 @@
+.gcloudignore
+.git
+node_modules/
+dist/
+.next/
+.env
+.env.*
+!.env.example
+.clarify-audio/
+.clarify-voice/
+public/hey-coach/ort/
+*.log

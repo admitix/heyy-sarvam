@@ -6,6 +6,8 @@ import type { Catalogue, CourseDetail, CourseLesson, GeneratedSection, LiveCours
 async function get<T>(path: string, o: { revalidate?: number; timeoutMs?: number } = {}): Promise<T | null> {
   try {
     const res = await fetch(`${SERVER_API}${path}`, {
+      // The site's own server is not rate-limited like a visitor (SITE_INTERNAL_KEY, shared with the API).
+      headers: process.env.SITE_INTERNAL_KEY ? { "X-Site-Key": process.env.SITE_INTERNAL_KEY } : undefined,
       ...(o.revalidate === 0 ? { cache: "no-store" as const } : { next: { revalidate: o.revalidate ?? 30 } }),
       signal: AbortSignal.timeout(o.timeoutMs ?? 6000),
     });

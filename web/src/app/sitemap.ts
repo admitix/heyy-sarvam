@@ -1,7 +1,7 @@
 import type { MetadataRoute } from "next";
 import { SITE_URL } from "@/lib/site";
 import { getCatalogue, getCourse } from "@/lib/courses/api";
-export const revalidate = 3600;
+export const dynamic = "force-dynamic";
 /** The home page, the catalogue, every course and every ready lesson. */
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
