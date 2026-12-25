@@ -1,0 +1,16 @@
+node_modules
+dist
+logs
+.git
+.github
+.clarify-audio
+.clarify-voice
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+coverage
+scripts
+test
+**/*.spec.ts

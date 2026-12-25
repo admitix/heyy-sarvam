@@ -1,0 +1,164 @@
+import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { createHash } from 'crypto';
+import { DataSource } from 'typeorm';
+import { createContextLogger } from 'src/logger/winston.logger';
+import { LANGUAGES, isLanguage, languageOf, speak, translate, translateUsd, ttsUsd } from '../../services/sarvam/sarvam';
+import { AudioStore } from '../coach_clarify/audio-store';
+import { readClarifyConfig } from '../coach_clarify/clarify.config';
+import { CourseSpendService } from './course-spend.service';
+import { type TutorPlan, planLines } from '../../core/courses/course-tutor';
+
+const log = createContextLogger('CourseNarration');
+
+/**
+ * Narration for generated lessons' tutor plans, made on demand: a line is spoken the first time a learner plays it,
+ * in their language, then stored for everyone (clips are immutable: the name is a hash of the language and the
+ * words). Nothing is recorded ahead of time. For a language other than English the line is first put into that
+ * language with Sarvam Translate, then spoken by Bulbul in the voice chosen for the language.
+ *
+ * Only lines that are in the lesson's stored plan can be spoken, so the endpoint cannot be used to synthesise
+ * arbitrary text; the cost of a lesson is bounded by its plan.
+ */
+export type VoiceId = (typeof LANGUAGES)[number]['code'];
+export const isVoice = (v: string): v is VoiceId => isLanguage(v);
+const WPM = 150;
+
+/** Language + words. */
+export const clipKey = (lang: string, text: string) =>
+    createHash('sha256').update(`${lang}\n${text.trim()}`).digest('hex').slice(0, 16);
+const storeId = (lessonId: string, v: VoiceId) => `cn-${lessonId}-${v.toLowerCase()}`;
+
+/** Rough length of a clip before it exists, so the tutor can schedule the board. */
+const estimateMs = (text: string) => Math.round((text.trim().split(/\s+/).length / WPM) * 60_000);
+
+type Stored = { ms: number };
+
+@Injectable()
+export class CourseNarrationService {
+    private inflight = new Map<string, Promise<{ mp3: Buffer; ms: number }>>();
+    private plans = new Map<string, { at: number; plan: TutorPlan | null; courseId: string }>();
+
+    constructor(
+        @InjectDataSource() private readonly db: DataSource,
+        private readonly spend: CourseSpendService,
+    ) {}
+
+    private store() {
+        return new AudioStore(readClarifyConfig());
+    }
+
+    private async planOf(lessonId: string) {
+        const hit = this.plans.get(lessonId);
+        if (hit && Date.now() - hit.at < 60_000) return hit;
+        const [row] = await this.db.query(
+            `SELECT l.tutor, l.course_id FROM course_lessons l JOIN courses c ON c.id = l.course_id
+             WHERE l.id = $1 AND l.status = 'ready' AND c.status <> 'hidden'`,
+            [lessonId],
+        );
+        const v = { at: Date.now(), plan: (row?.tutor as TutorPlan) ?? null, courseId: row?.course_id ?? '' };
+        // A lesson whose plan is still being written is asked again next time; a plan, once read, is cached briefly.
+        if (v.plan) this.plans.set(lessonId, v);
+        return v;
+    }
+
+    /** Clips already made for a lesson in one language: clip -> length. */
+    async recorded(lessonId: string, v: VoiceId): Promise<Map<string, Stored>> {
+        const rows: { clip: string; ms: number }[] = await this.db.query(
+            `SELECT clip, ms FROM course_narration WHERE lesson_id = $1 AND voice = $2`,
+            [lessonId, v],
+        );
+        return new Map(rows.map((r) => [r.clip, { ms: r.ms }]));
+    }
+
+    /**
+     * The plan with clip URLs attached (the shape the site's LessonTutor plays), in the learner's language: made clips
+     * point at their stored file; the rest at the narration endpoint, which makes them when first fetched.
+     */
+    async attach(plan: TutorPlan, lessonId: string, apiBase: string, lang: string) {
+        const v: VoiceId = isVoice(lang) ? lang : 'en-IN';
+        const have = await this.recorded(lessonId, v);
+        const store = this.store();
+        const src = (text: string) => {
+            const key = clipKey(v, text);
+            const got = have.get(key);
+            return got
+                ? { src: store.url(storeId(lessonId, v), `${key}.mp3`), ms: got.ms }
+                : { src: `${apiBase}/courses/narration/${lessonId}/${v}/${key}.mp3`, ms: estimateMs(text) };
+        };
+        const name = languageOf(v);
+        return {
+            ...plan,
+            voice: `bulbul:${name.voice}`,
+            voiceIn: false,
+            language: v,
+            voiceNames: { us: { name: name.native, country: name.name }, in: { name: name.native, country: name.name } },
+            chapters: plan.chapters.map((ch) => ({
+                ...ch,
+                steps: ch.steps.map((s) => ({
+                    ...s,
+                    audio: src(s.say),
+                    audioIn: src(s.say),
+                    ...(s.noteSay && s.note ? { noteAudio: src(s.noteSay), noteAudioIn: src(s.noteSay) } : {}),
+                    ...(s.boardSay && s.visual !== 'keep' ? { boardAudio: src(s.boardSay), boardAudioIn: src(s.boardSay) } : {}),
+                })),
+            })),
+        };
+    }
+
+    /** One clip's MP3, recording it first if needed. Null when the line is not in the lesson's plan. */
+    async clip(lessonId: string, v: VoiceId, key: string): Promise<Buffer | null> {
+        const { plan, courseId } = await this.planOf(lessonId);
+        if (!plan) return null;
+        const line = planLines(plan).find((l) => clipKey(v, l.text) === key);
+        if (!line) return null;
+        const store = this.store();
+        const id = storeId(lessonId, v);
+        const file = `${key}.mp3`;
+        const [row] = await this.db.query(
+            `SELECT 1 FROM course_narration WHERE lesson_id = $1 AND voice = $2 AND clip = $3`,
+            [lessonId, v, key],
+        );
+        if (row) {
+            const local = await store.read(id, file);
+            if (local) return local;
+            const res = await fetch(store.url(id, file), { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+            if (res?.ok) return Buffer.from(await res.arrayBuffer());
+            // Recorded but unreadable (deleted object): record it again below.
+        }
+        const flightKey = `${lessonId}/${v}/${key}`;
+        let p = this.inflight.get(flightKey);
+        if (!p) {
+            p = this.record(lessonId, courseId, v, key, line.text).finally(() => this.inflight.delete(flightKey));
+            this.inflight.set(flightKey, p);
+        }
+        return (await p).mp3;
+    }
+
+    private async record(lessonId: string, courseId: string, v: VoiceId, key: string, text: string) {
+        const t0 = Date.now();
+        const signal = AbortSignal.timeout(90_000);
+        const spoken = v === 'en-IN' ? text : await translate(text, v, { signal });
+        const { mp3, chars } = await speak(spoken, v, signal);
+        const ms = estimateMs(spoken);
+        await this.store().put(storeId(lessonId, v), `${key}.mp3`, mp3);
+        const usd = ttsUsd(chars) + (v === 'en-IN' ? 0 : translateUsd(text.length));
+        await this.db.query(
+            `INSERT INTO course_narration (lesson_id, voice, clip, ms, chars, cost_usd) VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT (lesson_id, voice, clip) DO UPDATE SET ms = EXCLUDED.ms`,
+            [lessonId, v, key, ms, chars, usd],
+        );
+        await this.db.query(`UPDATE course_lessons SET cost_usd = cost_usd + $2 WHERE id = $1`, [lessonId, usd]);
+        if (courseId) await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [courseId, usd]);
+        await this.spend.add(usd);
+        log.info('narration made', {
+            lessonId,
+            language: v,
+            chars,
+            kb: Math.round(mp3.length / 1024),
+            usd: Number(usd.toFixed(5)),
+            sec: Math.round((Date.now() - t0) / 100) / 10,
+        });
+        return { mp3, ms };
+    }
+}

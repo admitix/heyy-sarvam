@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <!-- Background -->
+  <rect width="512" height="512" rx="104" fill="#0A0A0A"/>
+  
+  <!-- Outer hexagon shield -->
+  <path d="M256 64L420.282 159V349L256 444L91.7177 349V159L256 64Z" fill="#171717" stroke="#E5E5E5" stroke-width="16"/>
+  
+  <!-- F letterform -->
+  <path d="M256 160V240M256 200H336" stroke="#E5E5E5" stroke-width="28" stroke-linecap="round"/>
+  
+  <!-- D letterform -->
+  <path d="M256 280V360" stroke="#E5E5E5" stroke-width="28" stroke-linecap="round"/>
+  <path d="M256 320C290 320 320 337.5 320 360C320 382.5 290 400 256 400" stroke="#E5E5E5" stroke-width="28" stroke-linecap="round" fill="none"/>
+  
+  <!-- E letterform integrated as bottom bar -->
+  <path d="M176 360H256" stroke="#E5E5E5" stroke-width="28" stroke-linecap="round"/>
+</svg>

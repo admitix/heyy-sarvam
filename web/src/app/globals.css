@@ -1,0 +1,114 @@
+/* Global CSS. The design system itself (tokens, helpers, light and dark) is app/(site)/v2.css, scoped under .lv2;
+   this file holds only what has to be global. Fonts load through next/font (root layout and
+   components/v2/site-frame.tsx), not CSS @imports. */
+/* `source(none)` disables Tailwind's automatic source detection, and `@source`
+   registers our own tree explicitly (paths are relative to this file, so "../"
+   is src/).
+
+   Why: this app lives in a folder alongside six sibling projects. Automatic
+   detection scans from the PostCSS working directory, which Next resolves to
+   the parent folder — so it crawled the siblings' built bundles and picked up
+   mangled class candidates from minified output (e.g. a `pb-[env(...)]` with
+   stray control bytes, which then failed to parse as CSS).
+
+   Being explicit is also considerably faster than crawling the whole tree. */
+@import "tailwindcss" source(none);
+@source "../";
+
+html {
+  color-scheme: light;
+}
+
+@theme inline {
+  /* Tailwind's font utilities follow the design system's faces. */
+  --font-sans: var(--lv2-font-sans, ui-sans-serif), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
+  /* The design system's type steps as utilities (text-lv2-body and so on); the values live in v2.css. */
+  --text-lv2-title: var(--lv2-fs-title);
+  --text-lv2-title--line-height: 1.25;
+  --text-lv2-lead: var(--lv2-fs-lead);
+  --text-lv2-lead--line-height: 1.55;
+  --text-lv2-body: var(--lv2-fs-body);
+  --text-lv2-body--line-height: 1.5;
+  --text-lv2-small: var(--lv2-fs-small);
+  --text-lv2-small--line-height: 1.45;
+  --text-lv2-micro: var(--lv2-fs-micro);
+  --text-lv2-micro--line-height: 1.3;
+}
+
+@layer base {
+  html {
+    @apply h-full scroll-smooth;
+  }
+
+  /* Outside the frame (only the root error pages), the light theme's paper and ink. */
+  body {
+    @apply min-h-full font-sans antialiased;
+    background: #f3f0e4;
+    color: #0a0a08;
+  }
+}
+
+::selection {
+  background: rgb(255 68 16 / 0.2);
+}
+
+/* Scrollbars: thin, and visible in both themes. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: #8a867a transparent;
+}
+
+html[data-lv2-theme="dark"] {
+  scrollbar-color: #4a4842 transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #8a867a;
+  border-radius: 3px;
+}
+
+html[data-lv2-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: #4a4842;
+}
+
+/* Respect the OS "reduce motion" setting: kill the infinite/looping
+   animations (marquees, spinners, shimmer, ping) that otherwise run forever. */
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Shiki code blocks (highlighted at build time). The surrounding panel already
+   supplies the background, font, and padding, so we strip Shiki's own
+   background and let tokens inherit sizing. */
+.shiki {
+  background-color: transparent !important;
+  margin: 0;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+}
+
+.shiki code {
+  font-family: inherit;
+  background: transparent;
+}

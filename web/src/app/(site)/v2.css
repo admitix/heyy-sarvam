@@ -1,0 +1,2232 @@
+/*
+ * heyy.coach design system.
+ *
+ * Every page renders inside `.lv2` (components/v2/site-frame.tsx). The old `prep-*` theme and the (legacy) route
+ * group were removed on 8 Oct 2026, when the last v1 pages moved here. Rules are scoped under `.lv2` or behind
+ * `body:has(.lv2)`.
+ *
+ * Palette "Ember Bold", in a light and a dark theme. The dark theme is set by
+ * data-lv2-theme="dark" on <html> (see components/v2/theme-toggle.tsx).
+ *   paper  — warm cream / warm black
+ *   ink    — true black / cream
+ *   ember  — red-orange, the one hot signal colour
+ *   volt   — acid lime highlight
+ *   moss   — the dark product console
+ *   lilac  — pink sticker accent
+ *
+ * Type:
+ *   Geist          — UI + display sans (Jam)
+ *   Instrument Serif italic — the one emotional word (Wispr's Garamond move)
+ *   Departure Mono — pixel mono for labels and data (fanout.sh)
+ */
+
+.lv2 {
+  --lv2-paper: #f3f0e4;
+  --lv2-paper-2: #e8e3d2;
+  --lv2-card: #fffcf2;
+  --lv2-ink: #0a0a08;
+  --lv2-ink-2: #2a2924;
+  --lv2-muted: #66645b;
+  --lv2-line: #dcd6c3;
+  --lv2-line-strong: #c4bca4;
+  --lv2-ember: #ff4410;
+  --lv2-ember-deep: #cc3300;
+  --lv2-volt: #d6ff2e;
+  --lv2-lilac: #ffd0e6;
+  --lv2-peach: #ffd0bd;
+  --lv2-moss: #0a0a08;
+  --lv2-moss-2: #141412;
+  --lv2-moss-line: rgb(255 255 255 / 0.08);
+  --lv2-moss-text: #eceae2;
+  --lv2-moss-muted: #8b8f86;
+  /* Text on volt / lilac pops, text on ember, and dark chips with volt text. */
+  --lv2-on-pop: #0a0a08;
+  --lv2-on-ember: #ffffff;
+  --lv2-chip: #0a0a08;
+  /* Channels for translucent tints: rgb(var(--x) / alpha). */
+  --lv2-ink-rgb: 10 10 8;
+  --lv2-shadow-rgb: 10 10 8;
+  --lv2-paper-rgb: 243 240 228;
+  --lv2-card-rgb: 255 252 242;
+  --lv2-ember-rgb: 255 68 16;
+  --lv2-volt-rgb: 214 255 46;
+  --lv2-grain-blend: multiply;
+  --lv2-grain-opacity: 0.11;
+
+  --lv2-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* UI revamp tokens: type, spacing, radius, elevation and motion. */
+  --lv2-fs-display-lg: clamp(2.5rem, 5vw, 4.25rem);
+  --lv2-fs-display-md: clamp(2rem, 3.4vw, 2.75rem);
+  --lv2-fs-display-sm: clamp(1.5rem, 2.4vw, 2rem);
+  --lv2-fs-title: 1.375rem;
+  --lv2-fs-lead: 1.125rem;
+  --lv2-fs-body: 1rem;
+  --lv2-fs-small: 0.875rem;
+  --lv2-fs-micro: 0.75rem;
+  --lv2-pad-card: 24px;
+  --lv2-pad-hero: 40px;
+  --lv2-r-sm: 10px;
+  --lv2-r-md: 16px;
+  --lv2-r-lg: 24px;
+  --lv2-r-xl: 32px;
+  --lv2-elev-1: 0 1px 0 rgb(255 255 255 / 0.5) inset, 0 12px 28px -20px rgb(var(--lv2-shadow-rgb) / 0.35);
+  --lv2-elev-2: 0 30px 60px -30px rgb(var(--lv2-shadow-rgb) / 0.6);
+  --lv2-elev-stamp: 6px 6px 0 var(--lv2-ink);
+  --lv2-dur-instant: 0.12s;
+  --lv2-dur-fast: 0.2s;
+  --lv2-dur-base: 0.32s;
+  --lv2-dur-slow: 0.6s;
+  --lv2-dur-celebrate: 1.2s;
+  --lv2-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --lv2-ease-pop: cubic-bezier(0.3, 1.4, 0.4, 1);
+  /* The Up next row's tint, and the hero's edge and glow (dark lifts both). */
+  --lv2-next-bg: rgb(var(--lv2-volt-rgb) / 0.28);
+  --lv2-hero-edge: transparent;
+  --lv2-hero-glow: 0.45;
+  /* One tile per kind of step (KindIcon): checklist, path rows and sidebar. */
+  --lv2-kind-lesson: var(--lv2-peach);
+  --lv2-kind-lesson-ink: var(--lv2-on-pop);
+  --lv2-kind-lab: var(--lv2-lilac);
+  --lv2-kind-lab-ink: var(--lv2-on-pop);
+  --lv2-kind-week: var(--lv2-ember);
+  --lv2-kind-week-ink: var(--lv2-on-ember);
+  --lv2-kind-drill: var(--lv2-chip);
+  --lv2-kind-drill-ink: var(--lv2-volt);
+  --lv2-kind-project: var(--lv2-volt);
+  --lv2-kind-project-ink: var(--lv2-on-pop);
+
+  font-family: var(--lv2-font-sans), ui-sans-serif, system-ui, sans-serif;
+  color: var(--lv2-ink);
+  background: var(--lv2-paper);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "ss01", "cv11";
+}
+
+/* Dark theme. The console sits a step lighter than the page so it still reads
+ * as its own surface; ember is lifted slightly so it holds up on black. */
+html[data-lv2-theme="dark"] .lv2 {
+  --lv2-paper: #0b0b09;
+  --lv2-paper-2: #171714;
+  --lv2-card: #121210;
+  --lv2-ink: #f3f0e4;
+  --lv2-ink-2: #c6c2b4;
+  --lv2-muted: #8a867a;
+  --lv2-line: #24231f;
+  --lv2-line-strong: #353430;
+  --lv2-ember: #ff4f1f;
+  --lv2-ember-deep: #ff7a4f;
+  --lv2-lilac: #ffc2de;
+  --lv2-peach: #ffc4ad;
+  --lv2-moss: #141412;
+  --lv2-moss-2: #1c1c19;
+  --lv2-moss-text: #f3f0e4;
+  --lv2-moss-muted: #8f8b80;
+  --lv2-on-pop: #0b0b09;
+  --lv2-chip: #23221e;
+  --lv2-ink-rgb: 243 240 228;
+  --lv2-shadow-rgb: 0 0 0;
+  --lv2-paper-rgb: 11 11 9;
+  --lv2-card-rgb: 18 18 16;
+  --lv2-ember-rgb: 255 79 31;
+  --lv2-grain-blend: overlay;
+  --lv2-grain-opacity: 0.06;
+  /* The highlighter only covers the lower half of the word, so on a dark page
+   * the word itself turns lime over a faint lime bar. */
+  --lv2-mark-bg: rgb(214 255 46 / 0.18);
+  --lv2-mark-text: var(--lv2-volt);
+  --lv2-elev-1: 0 12px 28px -20px rgb(0 0 0 / 0.6);
+  --lv2-next-bg: rgb(214 255 46 / 0.1);
+  --lv2-hero-edge: rgb(255 255 255 / 0.1);
+  --lv2-hero-glow: 0.6;
+}
+
+@media (max-width: 639px) {
+  .lv2 {
+    --lv2-pad-card: 20px;
+    --lv2-pad-hero: 24px;
+  }
+}
+
+/* ── Revamp helpers: type steps, the hero surface, entrances, skeletons ─ */
+/* Marketing h1s only (home, pricing). */
+.lv2-t-display-lg {
+  font-size: var(--lv2-fs-display-lg);
+  line-height: 1;
+  letter-spacing: -0.05em;
+}
+
+.lv2-t-display-md {
+  font-size: var(--lv2-fs-display-md);
+  line-height: 1.04;
+  letter-spacing: -0.045em;
+}
+
+.lv2-t-display-sm {
+  font-size: var(--lv2-fs-display-sm);
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+}
+
+.lv2-t-title {
+  font-size: var(--lv2-fs-title);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.lv2-t-micro {
+  font-family: var(--lv2-font-mono), ui-monospace, monospace;
+  font-size: var(--lv2-fs-micro);
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+}
+
+.lv2-hero {
+  background: var(--lv2-moss);
+  color: var(--lv2-moss-text);
+  box-shadow: 0 0 0 1px var(--lv2-hero-edge) inset, var(--lv2-elev-2);
+}
+
+.lv2-hero-glow {
+  background: radial-gradient(circle, rgb(var(--lv2-ember-rgb) / var(--lv2-hero-glow)), transparent 65%);
+}
+
+/* Entrance: fade and rise 12 px, staggered with --d (kept ≤ 240 ms in total by the callers). */
+.lv2-in {
+  animation: lv2-in var(--lv2-dur-base) var(--lv2-ease) both;
+  animation-delay: var(--d, 0ms);
+}
+
+@keyframes lv2-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+/* A list whose rows rise in turn, 40 ms apart; from the 7th row on there is no extra wait (240 ms at most). */
+.lv2-stagger>* {
+  animation: lv2-in var(--lv2-dur-base) var(--lv2-ease) both;
+}
+
+.lv2-stagger> :nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.lv2-stagger> :nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.lv2-stagger> :nth-child(4) {
+  animation-delay: 120ms;
+}
+
+.lv2-stagger> :nth-child(5) {
+  animation-delay: 160ms;
+}
+
+.lv2-stagger> :nth-child(6) {
+  animation-delay: 200ms;
+}
+
+.lv2-stagger> :nth-child(n + 7) {
+  animation-delay: 240ms;
+}
+
+.lv2-grow-x {
+  transform-origin: left center;
+  animation: lv2-fill var(--lv2-dur-slow) var(--lv2-ease) both;
+  animation-delay: var(--d, 0ms);
+}
+
+.lv2-skel {
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--lv2-paper-2);
+}
+
+.lv2-skel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(var(--lv2-card-rgb) / 0.55), transparent);
+  animation: lv2-shimmer 1.4s linear infinite;
+}
+
+@keyframes lv2-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv2-skel::after {
+    display: none;
+  }
+}
+
+/* Inbox: the unread dot fades and scales (its space is always kept); the inbox count flashes ember once
+   when a week's mail arrives; the preview sheet slides in from the right over a dimmed page. */
+.lv2-mail-dot {
+  opacity: 0;
+  transform: scale(0.4);
+  transition:
+    opacity var(--lv2-dur-fast) var(--lv2-ease),
+    transform var(--lv2-dur-fast) var(--lv2-ease);
+}
+
+.lv2-mail-dot[data-on="true"] {
+  opacity: 1;
+  transform: none;
+}
+
+.lv2-mail-pulse {
+  animation: lv2-mail-pulse var(--lv2-dur-slow) var(--lv2-ease) both;
+}
+
+@keyframes lv2-mail-pulse {
+
+  0%,
+  40% {
+    color: var(--lv2-ember-deep);
+  }
+}
+
+.lv2-mail-sheet[open] {
+  animation: lv2-sheet-in var(--lv2-dur-base) var(--lv2-ease) both;
+}
+
+.lv2-mail-sheet::backdrop {
+  background: rgb(10 10 8 / 0.42);
+  animation: lv2-fade-in var(--lv2-dur-fast) var(--lv2-ease) both;
+}
+
+@keyframes lv2-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+
+@keyframes lv2-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv2-mail-dot {
+    transition: none;
+  }
+
+  .lv2-mail-pulse,
+  .lv2-mail-sheet[open],
+  .lv2-mail-sheet::backdrop {
+    animation: none;
+  }
+}
+
+/* Lab assistant: a bottom sheet below 1024 px that rises over a dimmed page; the typing dots; the caret at the end of
+   a streaming reply; replies' markdown at panel size. Code always sits on the dark console surface, so the tok-*
+   colours (lezer's classHighlighter) are one set for both themes, each ≥ 4.5:1 on --lv2-moss. */
+.lv2-asst-sheet[open] {
+  animation: lv2-asst-sheet-in var(--lv2-dur-base) var(--lv2-ease) both;
+}
+
+.lv2-asst-sheet::backdrop {
+  background: rgb(10 10 8 / 0.42);
+  animation: lv2-fade-in var(--lv2-dur-fast) var(--lv2-ease) both;
+}
+
+@keyframes lv2-asst-sheet-in {
+  from {
+    transform: translateY(32px);
+    opacity: 0;
+  }
+}
+
+.lv2-asst-dots>span {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--lv2-ink-2);
+  animation: lv2-asst-dot var(--lv2-dur-slow) var(--lv2-ease-in-out) infinite alternate;
+}
+
+.lv2-asst-dots>span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.lv2-asst-dots>span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes lv2-asst-dot {
+  from {
+    opacity: 0.25;
+    transform: translateY(1px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.lv2-asst-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  border-radius: 2px;
+  background: var(--lv2-ember-deep);
+  animation: lv2-asst-caret 1s steps(2, jump-none) infinite;
+}
+
+@keyframes lv2-asst-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.lv2-asst-prose {
+  font-size: var(--lv2-fs-small);
+  line-height: 1.6;
+}
+
+.lv2-asst-prose>*+* {
+  margin-top: 0.6em;
+}
+
+.lv2-asst-prose :is(h1, h2, h3, h4) {
+  font-size: var(--lv2-fs-body);
+  font-weight: 600;
+}
+
+.lv2-asst-code {
+  border-radius: var(--lv2-r-sm);
+  color: var(--lv2-moss-text);
+}
+
+.lv2-asst-code pre {
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.lv2-asst-code pre:focus-visible {
+  outline: 2px solid var(--lv2-ember);
+  outline-offset: -2px;
+}
+
+.lv2-asst-code .tok-keyword,
+.lv2-asst-code .tok-operator {
+  color: #ff9a6b;
+}
+
+.lv2-asst-code .tok-string,
+.lv2-asst-code .tok-string2 {
+  color: #c8e67a;
+}
+
+.lv2-asst-code :is(.tok-number, .tok-bool, .tok-atom, .tok-literal) {
+  color: #f5c46b;
+}
+
+.lv2-asst-code .tok-comment {
+  color: #a3a69c;
+  font-style: italic;
+}
+
+.lv2-asst-code :is(.tok-definition, .tok-className, .tok-typeName) {
+  color: #8fd3ff;
+}
+
+.lv2-asst-code :is(.tok-propertyName, .tok-variableName2, .tok-meta) {
+  color: #d9b8ff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .lv2-asst-sheet[open],
+  .lv2-asst-sheet::backdrop,
+  .lv2-asst-dots>span,
+  .lv2-asst-caret {
+    animation: none;
+  }
+}
+
+/* The "Pro" chip (PlanChip): 12 px, ink-2 on the page, a lock glyph beside the word. */
+.lv2-chip-pro {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--lv2-line-strong);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-family: var(--lv2-font-mono), ui-monospace, monospace;
+  font-size: var(--lv2-fs-micro);
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--lv2-ink-2);
+}
+
+/* A sticker's ink drawing itself in (StageBadge draw): the strokes (pathLength 1) are hidden only once JS is waiting
+   for the card to be seen (.is-waiting), so the server's HTML shows them whole, and run from nothing on .is-in. */
+.lv2-draw.is-waiting>*,
+.lv2-draw.is-in>* {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+
+.lv2-draw.is-in>* {
+  animation: lv2-draw var(--lv2-dur-slow) var(--lv2-ease) both;
+}
+
+@keyframes lv2-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* A stage card that a #stage-N link just landed on: an ember ring that fades (static under reduced motion). */
+.lv2-stage-card::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border: 2px solid var(--lv2-ember);
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lv2-stage-card[data-pulse]::after {
+  animation: lv2-pulse-ring 1.2s var(--lv2-ease) both;
+}
+
+@keyframes lv2-pulse-ring {
+
+  0%,
+  35% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .lv2-draw>*,
+  .lv2-draw.is-waiting>*,
+  .lv2-draw.is-in>* {
+    stroke-dashoffset: 0;
+    animation: none;
+  }
+
+  .lv2-stage-card[data-pulse]::after {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* The paywall card: paper-2 with a soft ember edge along the top, no offset shadow (that is the short version's). */
+.lv2-paywall {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--lv2-line);
+  border-radius: var(--lv2-r-lg);
+  background: var(--lv2-paper-2);
+  box-shadow: var(--lv2-elev-1);
+}
+
+.lv2-paywall::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 96px;
+  background: linear-gradient(180deg, rgb(var(--lv2-ember-rgb) / 0.16), transparent);
+  pointer-events: none;
+}
+
+.lv2-paywall::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--lv2-ember), rgb(var(--lv2-ember-rgb) / 0.2));
+}
+
+.lv2-paywall>* {
+  position: relative;
+}
+
+/* The drill clock's sticker: the ring eases over each one-second tick; the crown blinks while the clock runs. */
+.lv2-drill-ring {
+  transition: stroke-dashoffset 1s linear;
+}
+
+.lv2-drill-timer.is-running .lv2-drill-crown {
+  animation: lv2-blink 1s var(--lv2-ease-in-out) infinite;
+}
+
+@keyframes lv2-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* The 404's lost crate (LostCrate): it drops in with a little bounce, its shadow spreads, the tag swings and settles.
+   The resting state of each is the finished one, so reduced motion (the global rule) simply shows it landed. */
+.lv2-crate-drop {
+  animation: lv2-crate-drop 0.7s var(--lv2-ease-pop) both;
+}
+
+.lv2-crate-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: lv2-crate-shadow 0.5s var(--lv2-ease) 0.12s both;
+}
+
+.lv2-crate-tag {
+  transform-box: view-box;
+  transform-origin: 116px 40px;
+  animation: lv2-crate-tag 1.2s var(--lv2-ease) 0.2s both;
+}
+
+@keyframes lv2-crate-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-22px);
+  }
+
+  40% {
+    opacity: 1;
+  }
+}
+
+@keyframes lv2-crate-shadow {
+  from {
+    opacity: 0;
+    transform: scaleX(0.4);
+  }
+}
+
+@keyframes lv2-crate-tag {
+  0% {
+    transform: rotate(-26deg);
+  }
+
+  30% {
+    transform: rotate(14deg);
+  }
+
+  55% {
+    transform: rotate(-7deg);
+  }
+
+  78% {
+    transform: rotate(3deg);
+  }
+
+  100% {
+    transform: none;
+  }
+}
+
+/* The lesson's "+1" on the path pill, once a path lesson is marked understood: rises and fades. */
+.lv2-plus-one {
+  animation: lv2-plus-one 0.9s var(--lv2-ease) both;
+}
+
+@keyframes lv2-plus-one {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  25% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv2-drill-ring {
+    transition: none;
+  }
+
+  .lv2-drill-timer.is-running .lv2-drill-crown {
+    animation: none;
+  }
+}
+
+/* ── Page background ───────────────────────────────────────────────────────
+ * Pages in the (site) route group render inside .lv2; the body behind them (overscroll, short pages) takes the
+ * theme's paper colour. The old design's frame lives in the (legacy) group's layout, so nothing here has to undo it. */
+body:has(.lv2) {
+  background: #f3f0e4;
+}
+
+html[data-lv2-theme="dark"] body:has(.lv2) {
+  background: #0b0b09;
+  color-scheme: dark;
+}
+
+/* ── Type helpers ──────────────────────────────────────────────────────── */
+.lv2-mono {
+  font-family: var(--lv2-font-mono), ui-monospace, monospace;
+  letter-spacing: 0.02em;
+}
+
+.lv2-serif {
+  font-family: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+/* ── Backdrop: dot grid, glows, grain ──────────────────────────────────── */
+.lv2-dots {
+  background-image: radial-gradient(circle at 1px 1px,
+      rgb(var(--lv2-ink-rgb) / 0.13) 1px,
+      transparent 0);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 70% 55% at 50% 30%, #000 30%, transparent 75%);
+}
+
+.lv2-grain {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)' opacity='.55'/></svg>");
+  opacity: var(--lv2-grain-opacity);
+  mix-blend-mode: var(--lv2-grain-blend);
+}
+
+.lv2-glow-ember {
+  background: radial-gradient(circle, rgb(var(--lv2-ember-rgb) / 0.28), transparent 65%);
+  filter: blur(40px);
+  animation: lv2-drift 14s ease-in-out infinite alternate;
+}
+
+.lv2-glow-volt {
+  background: radial-gradient(circle, rgb(var(--lv2-volt-rgb) / 0.55), transparent 65%);
+  filter: blur(50px);
+  animation: lv2-drift 18s ease-in-out infinite alternate-reverse;
+}
+
+/* ── Headline entrance (CSS only, so the LCP text never waits on JS) ───── */
+.lv2-rise {
+  animation: lv2-rise 0.95s var(--lv2-ease) both;
+  animation-delay: var(--d, 0ms);
+}
+
+/* The highlighter swipe behind the serif words. */
+.lv2-mark {
+  color: var(--lv2-mark-text, inherit);
+  position: relative;
+  display: inline-block;
+  z-index: 0;
+  padding: 0 0.08em 0 0.02em;
+}
+
+.lv2-mark::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: -0.04em;
+  right: -0.06em;
+  top: 0.52em;
+  bottom: 0.06em;
+  background: var(--lv2-mark-bg, var(--lv2-volt));
+  border-radius: 0.12em 0.3em 0.18em 0.4em;
+  transform: scaleX(0) rotate(-1.2deg);
+  transform-origin: left center;
+  animation: lv2-swipe 0.7s var(--lv2-ease) 0.85s forwards;
+}
+
+/* A decorative sticker's gentle float, without the sticker card's border and shadow (headers' client marks). */
+.lv2-float {
+  animation: lv2-bob 6s ease-in-out infinite;
+}
+
+/* ── Stickers (Jam-style) ──────────────────────────────────────────────── */
+.lv2-sticker {
+  border: 1px solid rgb(var(--lv2-shadow-rgb) / 0.12);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.6) inset,
+    0 10px 24px -12px rgb(var(--lv2-shadow-rgb) / 0.35),
+    0 2px 4px -2px rgb(var(--lv2-shadow-rgb) / 0.2);
+  animation: lv2-bob 6s ease-in-out infinite;
+  animation-delay: var(--d, 0ms);
+}
+
+/* ── CTAs ──────────────────────────────────────────────────────────────── */
+.lv2-cta {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--lv2-ink);
+  color: var(--lv2-paper);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.14) inset,
+    0 14px 30px -14px rgb(var(--lv2-shadow-rgb) / 0.7);
+  transition:
+    transform 0.25s var(--lv2-ease),
+    box-shadow 0.25s var(--lv2-ease);
+}
+
+.lv2-cta::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(120% 140% at 50% 120%, var(--lv2-ember), transparent 60%);
+  opacity: 0;
+  transition: opacity 0.35s var(--lv2-ease);
+}
+
+.lv2-cta:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.18) inset,
+    0 18px 36px -14px rgb(var(--lv2-ember-rgb) / 0.55);
+}
+
+.lv2-cta:hover::after {
+  opacity: 1;
+}
+
+.lv2-cta .lv2-cta-arrow {
+  transition: transform 0.3s var(--lv2-ease);
+}
+
+.lv2-cta:hover .lv2-cta-arrow {
+  transform: translateX(3px) rotate(-45deg);
+}
+
+.lv2-ghost {
+  border: 1px solid var(--lv2-line-strong);
+  background: rgb(var(--lv2-card-rgb) / 0.7);
+  backdrop-filter: blur(8px);
+  transition:
+    background 0.2s,
+    border-color 0.2s;
+}
+
+.lv2-ghost:hover {
+  background: var(--lv2-card);
+  border-color: var(--lv2-ink-2);
+}
+
+.lv2 a:focus-visible,
+.lv2 button:focus-visible,
+.lv2 summary:focus-visible,
+.lv2 [tabindex="0"]:focus-visible {
+  outline: 2px solid var(--lv2-ember);
+  outline-offset: 3px;
+}
+
+/* Form fields: the ring sits tight to the field, so it reads as the field's own edge. */
+.lv2 input:focus-visible,
+.lv2 select:focus-visible,
+.lv2 textarea:focus-visible {
+  outline: 2px solid var(--lv2-ember);
+  outline-offset: 1px;
+}
+
+/* ── Signal lines: requests fanning in to the console ──────────────────── */
+.lv2-wire {
+  fill: none;
+  stroke: var(--lv2-line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 5;
+}
+
+.lv2-pulse {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 26 1400;
+  stroke-dashoffset: 1426;
+  animation: lv2-travel var(--t, 4.5s) linear infinite;
+  animation-delay: var(--d, 0s);
+}
+
+/* ── The console ───────────────────────────────────────────────────────── */
+.lv2-console {
+  background: var(--lv2-moss);
+  color: var(--lv2-moss-text);
+  border: 1px solid rgb(var(--lv2-shadow-rgb) / 0.9);
+  box-shadow:
+    0 0 0 6px rgb(var(--lv2-shadow-rgb) / 0.04),
+    0 1px 0 rgb(255 255 255 / 0.08) inset,
+    0 40px 80px -30px rgb(var(--lv2-shadow-rgb) / 0.55),
+    0 20px 40px -20px rgb(var(--lv2-ember-rgb) / 0.18);
+}
+
+.lv2-console-panel {
+  background: var(--lv2-moss-2);
+  border: 1px solid var(--lv2-moss-line);
+}
+
+.lv2-tab-progress {
+  transform-origin: left;
+  animation: lv2-fill var(--scene-ms, 7000ms) linear forwards;
+}
+
+.lv2-tab-progress[data-paused="true"] {
+  animation-play-state: paused;
+}
+
+/* A strikethrough that draws itself across a debunked claim. */
+.lv2-strike {
+  background-image: linear-gradient(var(--lv2-ember), var(--lv2-ember));
+  background-repeat: no-repeat;
+  background-position: 0 58%;
+  background-size: 0% 2px;
+  animation: lv2-strike 0.6s var(--lv2-ease) 0.45s forwards;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+@keyframes lv2-strike {
+  to {
+    background-size: 100% 2px;
+  }
+}
+
+.lv2-caret {
+  display: inline-block;
+  width: 0.5ch;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  background: var(--lv2-volt);
+  animation: lv2-blink 1s steps(1) infinite;
+}
+
+.lv2-ping {
+  animation: lv2-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.lv2-marquee {
+  animation: lv2-marquee 38s linear infinite;
+}
+
+/* ── Keyframes ─────────────────────────────────────────────────────────── */
+@keyframes lv2-rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+    filter: blur(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+@keyframes lv2-swipe {
+  to {
+    transform: scaleX(1) rotate(-1.2deg);
+  }
+}
+
+@keyframes lv2-bob {
+
+  0%,
+  100% {
+    translate: 0 0;
+  }
+
+  50% {
+    translate: 0 -6px;
+  }
+}
+
+@keyframes lv2-drift {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  to {
+    transform: translate3d(40px, 30px, 0) scale(1.15);
+  }
+}
+
+@keyframes lv2-travel {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes lv2-fill {
+  from {
+    transform: scaleX(0);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes lv2-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* Hero proof cards: lesson squares pop in as a diagonal wave; bars grow. */
+.lv2-cell {
+  animation: lv2-cell 0.45s var(--lv2-ease) both;
+  animation-delay: var(--d, 0ms);
+}
+
+@keyframes lv2-cell {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.lv2-grow {
+  transform-origin: left center;
+  animation: lv2-fill 0.9s var(--lv2-ease) both;
+  animation-delay: var(--d, 0ms);
+}
+
+@keyframes lv2-ping {
+
+  75%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+@keyframes lv2-marquee {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .lv2 *,
+  .lv2 *::before,
+  .lv2 *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+  }
+
+  .lv2-pulse {
+    display: none;
+  }
+}
+
+/* ── Library reader: lesson prose ──────────────────────────────────────── */
+/* 18px on wide screens, 17px on phones; the measure stays near 70 characters however wide the page is. */
+.lv2-prose {
+  color: var(--lv2-ink-2);
+  font-size: 17px;
+  line-height: 1.72;
+  max-width: 72ch;
+}
+
+@media (min-width: 1024px) {
+  .lv2-prose {
+    font-size: 18px;
+  }
+}
+
+/* A lab's brief sits in a narrower panel beside the editor. */
+.lv2-lab-brief .lv2-prose {
+  font-size: 17px;
+  line-height: 1.65;
+}
+
+/* ── A lab's Task tab (components/v2/labs/task-panel.tsx) ─────────────── */
+/* One column at a reading measure; commands in blocks that never wrap; paths and defect IDs as small chips. */
+.lv2-lab-task {
+  max-width: 68ch;
+}
+
+.lv2-lab-chip {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  border: 1px solid var(--lv2-line);
+  border-radius: 6px;
+  padding: 0 0.4em;
+  background: var(--lv2-paper-2);
+  color: var(--lv2-ink);
+  font-family: var(--lv2-font-mono), ui-monospace, monospace;
+  font-size: 0.875em;
+  line-height: 1.55;
+  letter-spacing: 0.01em;
+}
+
+.lv2-defect-chip {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-height: 24px;
+  border: 1px solid var(--lv2-line-strong);
+  border-radius: 6px;
+  padding: 0 0.45em;
+  background: var(--lv2-card);
+  color: var(--lv2-ember-deep);
+  font-family: var(--lv2-font-mono), ui-monospace, monospace;
+  font-size: 0.875em;
+  line-height: 1.4;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition:
+    background-color var(--lv2-dur-fast) var(--lv2-ease),
+    border-color var(--lv2-dur-fast) var(--lv2-ease);
+}
+
+.lv2-defect-chip:hover {
+  border-color: var(--lv2-ember-deep);
+  background: var(--lv2-paper-2);
+}
+
+.lv2-defect-chip:focus-visible,
+.lv2-lab-defect:focus-visible,
+.lv2-lab-pre:focus-visible {
+  outline: 2px solid var(--lv2-ember);
+  outline-offset: 2px;
+}
+
+.lv2-lab-defect:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.lv2-lab-step {
+  border: 1px solid var(--lv2-line);
+  border-radius: var(--lv2-r-sm);
+  background: var(--lv2-card);
+  padding: 12px 14px 12px 12px;
+  transition: background-color var(--lv2-dur-base) var(--lv2-ease);
+}
+
+.lv2-lab-step.is-done {
+  background: var(--lv2-paper);
+}
+
+.lv2-lab-step-box {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1.5px solid var(--lv2-line-strong);
+  border-radius: 999px;
+  background: var(--lv2-card);
+  color: var(--lv2-ink-2);
+  font-size: var(--lv2-fs-small);
+  cursor: pointer;
+  transition:
+    background-color var(--lv2-dur-fast) var(--lv2-ease),
+    border-color var(--lv2-dur-fast) var(--lv2-ease);
+}
+
+/* The 32 px box is the visible target; its label reaches 40 px. */
+.lv2-lab-step-box::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+
+.lv2-lab-step-box:hover {
+  border-color: var(--lv2-ink-2);
+}
+
+.peer:focus-visible+.lv2-lab-step-box {
+  outline: 2px solid var(--lv2-ember);
+  outline-offset: 2px;
+}
+
+.is-done .lv2-lab-step-box {
+  border-color: var(--lv2-ink);
+  background: var(--lv2-ink);
+  color: var(--lv2-paper);
+}
+
+/* The title strikes through as it's ticked (the line grows; reduced motion: it's simply there). */
+.lv2-lab-step-title {
+  /* A flex item in its label: without this a long file chip in it sets its width and the task pane scrolls sideways
+     when it's narrow (a resized pane); with it the chip ellipsises as it does on a phone. */
+  min-width: 0;
+  color: var(--lv2-ink);
+  font-size: var(--lv2-fs-body);
+  font-weight: 600;
+  line-height: 1.4;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-position: 0 58%;
+  background-repeat: no-repeat;
+  background-size: 0 1.5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition:
+    background-size var(--lv2-dur-base) var(--lv2-ease),
+    color var(--lv2-dur-base) var(--lv2-ease);
+}
+
+.is-done .lv2-lab-step-title {
+  color: var(--lv2-ink-2);
+  background-size: 100% 1.5px;
+}
+
+.lv2-lab-code {
+  overflow: hidden;
+  border: 1px solid rgb(var(--lv2-shadow-rgb) / 0.4);
+  border-radius: var(--lv2-r-sm);
+  background: var(--lv2-moss);
+}
+
+.lv2-lab-pre {
+  margin: 0;
+  overflow-x: auto;
+  padding: 10px 14px 12px;
+  white-space: pre;
+  color: var(--lv2-moss-text);
+  font-family: var(--lv2-font-mono), ui-monospace, monospace;
+  font-size: var(--lv2-fs-small);
+  line-height: 1.6;
+  letter-spacing: 0;
+}
+
+/* A defect card a chip pointed at: an ember ring and tint that fade (reduced motion: a still ring, then gone). */
+.lv2-lab-flash {
+  animation: lv2-lab-flash 1.2s var(--lv2-ease) both;
+}
+
+@keyframes lv2-lab-flash {
+
+  0%,
+  25% {
+    box-shadow: 0 0 0 3px rgb(var(--lv2-ember-rgb) / 0.55);
+    background-color: rgb(var(--lv2-ember-rgb) / 0.1);
+  }
+
+  100% {
+    box-shadow: 0 0 0 3px rgb(var(--lv2-ember-rgb) / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .lv2-lab-defect.lv2-lab-flash,
+  .lv2-lab-defect.lv2-lab-flash:focus:not(:focus-visible) {
+    outline: 2px solid var(--lv2-ember);
+    outline-offset: 2px;
+  }
+
+  .lv2-lab-step-title,
+  .lv2-lab-step,
+  .lv2-lab-step-box {
+    transition: none;
+  }
+}
+
+.lv2-prose>*+* {
+  margin-top: 1.05em;
+}
+
+.lv2-prose h3 {
+  scroll-margin-top: 6rem;
+  margin-top: 2.2em;
+  color: var(--lv2-ink);
+  /* The card-title step of the type scale. */
+  font-size: var(--lv2-fs-title);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+
+.lv2-prose h3+* {
+  margin-top: 0.6em;
+}
+
+.lv2-prose strong {
+  color: var(--lv2-ink);
+  font-weight: 600;
+}
+
+.lv2-prose a {
+  color: var(--lv2-ink);
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--lv2-ember-rgb) / 0.55);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.2s;
+}
+
+.lv2-prose a:hover {
+  text-decoration-color: var(--lv2-ember);
+}
+
+/* Lists and inline code in lesson prose. `:not(.lv2-widget *)` stops these rules at a widget's
+ * edge: an interactive widget lays out its own lists and code with utility classes, which an
+ * unlayered prose rule would otherwise override. */
+.lv2-prose ul:not(.lv2-widget *),
+.lv2-prose ol:not(.lv2-widget *) {
+  padding-left: 1.3em;
+}
+
+.lv2-prose ul:not(.lv2-widget *) {
+  list-style: none;
+}
+
+.lv2-prose ul:not(.lv2-widget *)>li {
+  position: relative;
+}
+
+.lv2-prose ul:not(.lv2-widget *)>li::before {
+  content: "";
+  position: absolute;
+  left: -1.05em;
+  top: 0.72em;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--lv2-ember);
+}
+
+.lv2-prose ol:not(.lv2-widget *) {
+  list-style: decimal;
+}
+
+.lv2-prose ol:not(.lv2-widget *)>li::marker {
+  font-family: var(--lv2-font-mono), monospace;
+  font-size: 0.8em;
+  color: var(--lv2-ember-deep);
+}
+
+.lv2-prose li:not(.lv2-widget *)+li {
+  margin-top: 0.4em;
+}
+
+.lv2-prose li:not(.lv2-widget *)>ul,
+.lv2-prose li:not(.lv2-widget *)>ol {
+  margin-top: 0.4em;
+}
+
+.lv2-prose :not(pre)>code:not(.lv2-widget *) {
+  font-family: var(--lv2-font-mono), monospace;
+  /* Never under the 12 px floor, even inside a table's smaller text. */
+  font-size: max(var(--lv2-fs-micro), 0.82em);
+  padding: 0.12em 0.4em;
+  border-radius: 6px;
+  background: var(--lv2-paper-2);
+  color: var(--lv2-ink);
+  border: 1px solid var(--lv2-line);
+  overflow-wrap: anywhere;
+}
+
+.lv2-prose blockquote {
+  border-left: 3px solid var(--lv2-ember);
+  padding: 0.2em 0 0.2em 1em;
+  color: var(--lv2-ink);
+}
+
+.lv2-prose hr {
+  border: 0;
+  border-top: 1px dashed var(--lv2-line-strong);
+  margin: 2em 0;
+}
+
+/* Tables: wrapped in .lv2-table so they scroll on narrow screens. */
+.lv2-table {
+  overflow-x: auto;
+  border: 1px solid var(--lv2-line);
+  border-radius: 16px;
+  background: var(--lv2-card);
+  max-width: none;
+}
+
+.lv2-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--lv2-fs-small);
+  line-height: 1.55;
+}
+
+.lv2-table th {
+  text-align: left;
+  font-family: var(--lv2-font-mono), monospace;
+  font-size: 12px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--lv2-muted);
+  background: var(--lv2-paper);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--lv2-line);
+  white-space: nowrap;
+}
+
+.lv2-table td {
+  padding: 11px 14px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--lv2-line);
+  min-width: 160px;
+}
+
+.lv2-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.lv2-table td:first-child {
+  color: var(--lv2-ink);
+  font-weight: 500;
+}
+
+/* Stacked tables (Markdown `stackTables`, the lab kit's manifests): below 640 px each row is a card and each cell
+   after the first sits under its column's name (data-label), so nothing is off-screen to the side. */
+@media (max-width: 639.98px) {
+
+  /* relative: the visually hidden thead's containing block, so a folded manifest's clip holds it too. */
+  .lv2-stack .lv2-table {
+    position: relative;
+    overflow-x: visible;
+  }
+
+  .lv2-stack .lv2-table :is(table, tbody, tr, td) {
+    display: block;
+  }
+
+  .lv2-stack .lv2-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .lv2-stack .lv2-table tr {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--lv2-line);
+  }
+
+  .lv2-stack .lv2-table tr:last-child {
+    border-bottom: 0;
+  }
+
+  .lv2-stack .lv2-table td,
+  .lv2-stack .lv2-table tr:last-child td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .lv2-stack .lv2-table td+td {
+    margin-top: 8px;
+  }
+
+  .lv2-stack .lv2-table td[data-label]:not(:first-child)::before {
+    content: attr(data-label);
+    content: attr(data-label) / "";
+    display: block;
+    font-family: var(--lv2-font-mono), monospace;
+    font-size: var(--lv2-fs-micro);
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--lv2-muted);
+  }
+}
+
+/* Code: always on the dark console surface, in both themes. */
+.lv2-code {
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--lv2-moss);
+  border: 1px solid rgb(var(--lv2-shadow-rgb) / 0.4);
+  max-width: none;
+}
+
+.lv2-code pre {
+  background: transparent !important;
+  margin: 0;
+  padding: 16px 18px 18px;
+  overflow-x: auto;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.lv2-code pre code {
+  font-family: var(--lv2-font-mono), monospace;
+  letter-spacing: 0;
+}
+
+/* Mermaid diagrams. */
+.lv2-diagram svg {
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+/* The short version's bullets become ticked takeaways. */
+.lv2-takeaways ul {
+  padding-left: 0;
+}
+
+.lv2-takeaways ul>li {
+  padding-left: 2em;
+}
+
+.lv2-takeaways ul>li::before {
+  left: 0;
+  top: 0.15em;
+  width: 1.3em;
+  height: 1.3em;
+  border-radius: 6px;
+  background: var(--lv2-volt) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230a0a08' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><path d='M20 6 9 17l-5-5'/></svg>") center / 62% no-repeat;
+}
+
+/* Section anchors land below the sticky top bar. */
+.lv2-section {
+  scroll-margin-top: 5rem;
+}
+
+/* ── Lesson tutor ────────────────────────────────────────────────── */
+
+/* Edge glow: a rotating conic ring around the viewport, plus a blurred halo.
+ * The halo blurs a wrapper, because a filter on the masked ring itself would
+ * be re-masked back to a hard edge. */
+@property --lv2-glow-a {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.lv2-glow-ring {
+  position: absolute;
+  inset: 0;
+  padding: 3px;
+  background: conic-gradient(from var(--lv2-glow-a),
+      #ff4410,
+      #ff5ca8,
+      #9678ff,
+      #d6ff2e,
+      #ffb224,
+      #ff4410);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: lv2-glow-spin 5s linear infinite;
+}
+
+.lv2-glow-wide {
+  padding: 14px;
+}
+
+.lv2-glow-halo {
+  position: absolute;
+  inset: 0;
+  filter: blur(22px);
+  opacity: 0.75;
+}
+
+@keyframes lv2-glow-spin {
+  to {
+    --lv2-glow-a: 360deg;
+  }
+}
+
+/* Highlighter ink tints the text under it, like a real marker. */
+.lv2-hl {
+  mix-blend-mode: multiply;
+}
+
+html[data-lv2-theme="dark"] .lv2 .lv2-hl {
+  mix-blend-mode: normal;
+  opacity: 0.3;
+}
+
+/* Handwritten note: written on left to right after the mark is drawn. */
+/* The clip only ever moves its right edge (the writing); the other three sides sit well outside the box, so the
+ * handwriting's tall loops and descenders, its slant, and the 2px ring of a focused note are never cut off. */
+.lv2-ink-note {
+  clip-path: inset(-70% 116% -70% -16%);
+  transform: rotate(-4deg);
+  animation: lv2-write 0.9s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes lv2-write {
+  to {
+    clip-path: inset(-70% -16% -70% -16%);
+  }
+}
+
+.lv2-ink-arrow {
+  stroke-dasharray: 400;
+  stroke-dashoffset: 400;
+  animation: lv2-draw-arrow 0.6s ease-out forwards;
+}
+
+@keyframes lv2-draw-arrow {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Practise pages: a mark (its note, the pen on it) whose target scrolled out of its pane, or went with a closed tab
+ * or a folded pane, fades out where it is and back once its target shows again (tutor.tsx, the anchor tracker). */
+[data-tutor-ink] [data-mark-id],
+[data-tutor-ink] [data-mark-note],
+[data-tutor-ink] [data-pen-offset] {
+  transition: opacity 200ms ease;
+}
+
+[data-tutor-ink] [data-gone] {
+  opacity: 0 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  [data-tutor-ink] [data-mark-id],
+  [data-tutor-ink] [data-mark-note],
+  [data-tutor-ink] [data-pen-offset] {
+    transition: none;
+  }
+}
+
+/* Tutor board: a blinking slot where the next token will land. */
+.lv2-caret {
+  animation: lv2-caret-blink 1s steps(2, start) infinite;
+}
+
+@keyframes lv2-caret-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+.lv2-board-scroll {
+  scrollbar-width: none;
+}
+
+.lv2-board-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* ── Tutor launcher ("Teach me this lesson") ─────────────────────────────
+ * The tutor's own colours (the edge glow it shows while teaching) turn round the border; a soft halo of the same
+ * colours sits behind; a light crosses the pill every few seconds; rings leave the orb and a small wave moves by
+ * the title. Hover brightens the halo. Under reduced motion each animation stops on its last frame (above), and
+ * every last frame here is a still, finished state. */
+.lv2-tutor-ring,
+.lv2-tutor-halo {
+  background: conic-gradient(from var(--lv2-glow-a), #ff4410, #ff5ca8, #9678ff, #d6ff2e, #ffb224, #ff4410);
+  animation: lv2-glow-spin 7s linear infinite;
+}
+
+.lv2-tutor-halo {
+  filter: blur(14px);
+  opacity: 0.35;
+  transition: opacity 0.4s var(--lv2-ease);
+}
+
+.lv2-tutor-cta:hover .lv2-tutor-halo,
+.lv2-tutor-cta:has([data-start]:focus-visible) .lv2-tutor-halo {
+  opacity: 0.75;
+}
+
+html[data-lv2-theme="dark"] .lv2 .lv2-tutor-halo {
+  opacity: 0.45;
+}
+
+html[data-lv2-theme="dark"] .lv2 .lv2-tutor-cta:hover .lv2-tutor-halo,
+html[data-lv2-theme="dark"] .lv2 .lv2-tutor-cta:has([data-start]:focus-visible) .lv2-tutor-halo {
+  opacity: 0.9;
+}
+
+.lv2-tutor-shine {
+  background: linear-gradient(100deg, transparent, rgb(255 255 255 / 0.22), transparent);
+  translate: -120% 0;
+  animation: lv2-tutor-shine 5.5s var(--lv2-ease) 1.2s infinite;
+}
+
+html[data-lv2-theme="dark"] .lv2 .lv2-tutor-shine {
+  background: linear-gradient(100deg, transparent, rgb(255 255 255 / 0.08), transparent);
+}
+
+@keyframes lv2-tutor-shine {
+
+  0%,
+  62% {
+    translate: -120% 0;
+  }
+
+  100% {
+    translate: 420% 0;
+  }
+}
+
+.lv2-tutor-ripple {
+  border: 1.5px solid rgb(var(--lv2-ember-rgb) / 0.55);
+  opacity: 0;
+  animation: lv2-tutor-ripple 2.4s ease-out infinite;
+}
+
+@keyframes lv2-tutor-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.lv2-tutor-wave {
+  background: linear-gradient(to top, var(--lv2-ember), #ff5ca8);
+  transform-origin: bottom center;
+  transform: scaleY(0.5);
+  animation: lv2-tutor-wave 1.1s ease-in-out infinite;
+}
+
+.lv2-tutor-cta:hover .lv2-tutor-wave {
+  animation-duration: 0.7s;
+}
+
+@keyframes lv2-tutor-wave {
+
+  0%,
+  100% {
+    transform: scaleY(0.5);
+  }
+
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+/* While the tutor drives, its board takes the rail's place: the rail hides
+ * and its column widens a little, so the board has room for its diagrams. */
+@media (min-width: 1280px) {
+  .lv2[data-tutoring] .lv2-rail {
+    visibility: hidden;
+    width: 320px;
+  }
+}
+
+/* Lab workspace panes (components/v2/labs/lab-workspace.tsx, layout/*). From 1024 px: the task pane | the editor |
+ * the assistant, with splitters between them. The sizes are custom properties on <html> (src/lib/v2/labs/layout.mjs:
+ * --lab-left, --lab-right in px, --lab-console a fraction), set before paint and while dragging; every one is clamped
+ * again here. A folded pane is html[data-lab-left|right="rail"]: its 44 px rail shows and its body hides, both from
+ * this attribute, so React catching up after hydration moves nothing. Widths animate only for one fold or unfold
+ * (html[data-lab-anim]), never while dragging, and not at all with reduced motion. Below 1024 px all of this is inert
+ * and the panes stack. */
+.lab-rail,
+.lab-split {
+  display: none;
+}
+
+/* The drill playground (components/v2/drills/drill-workspace.tsx) from 768 to 1023 px: the brief beside the answer
+ * at a fixed share, the coach in a sheet. From 1024 px it is the three resizable panes below. */
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  .drill-ws [data-pane="left"] {
+    flex: 0 0 min(340px, 42vw);
+    width: min(340px, 42vw);
+    border-bottom-width: 0;
+    border-right: 1px solid var(--lv2-line);
+  }
+}
+
+@media (min-width: 1024px) {
+  .lab-ws {
+    --lab-left-w: clamp(260px, var(--lab-left, clamp(280px, 30vw, 520px)), 640px);
+    --lab-right-w: clamp(280px, var(--lab-right, clamp(340px, 26vw, 400px)), 560px);
+  }
+
+  .lab-ws [data-pane="left"] {
+    flex: 0 1 var(--lab-left-w);
+    width: var(--lab-left-w);
+    min-width: 260px;
+    max-width: 640px;
+  }
+
+  .lab-ws [data-pane="right"] {
+    flex: 0 1 var(--lab-right-w);
+    width: var(--lab-right-w);
+    min-width: 280px;
+    max-width: 560px;
+  }
+
+  .lab-ws [data-pane="middle"] {
+    flex: 1 1 0;
+    min-width: 360px;
+  }
+
+  html[data-lab-left="rail"] .lab-ws [data-pane="left"],
+  html[data-lab-right="rail"] .lab-ws [data-pane="right"] {
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+  }
+
+  html[data-lab-left="rail"] .lab-ws [data-pane="left"]>.lab-rail,
+  html[data-lab-right="rail"] .lab-ws [data-pane="right"]>.lab-rail {
+    display: flex;
+  }
+
+  html[data-lab-left="rail"] .lab-ws [data-pane="left"]>[data-pane-body],
+  html[data-lab-right="rail"] .lab-ws [data-pane="right"]>[data-pane-body] {
+    display: none;
+  }
+
+  html[data-lab-anim] .lab-ws [data-pane="left"],
+  html[data-lab-anim] .lab-ws [data-pane="right"] {
+    transition:
+      flex-basis var(--lv2-dur-base) var(--lv2-ease),
+      width var(--lv2-dur-base) var(--lv2-ease),
+      min-width var(--lv2-dur-base) var(--lv2-ease);
+  }
+
+  html:not([data-lab-left="rail"]) .lab-ws [data-pane="left"]>[data-pane-body],
+  html:not([data-lab-right="rail"]) .lab-ws [data-pane="right"]>[data-pane-body] {
+    min-width: 0;
+  }
+
+  html[data-lab-anim] .lab-ws [data-pane]>[data-pane-body],
+  html[data-lab-anim] .lab-ws [data-pane]>.lab-rail {
+    animation: lv2-fade-in var(--lv2-dur-base) var(--lv2-ease) both;
+  }
+
+  /* The editor's Output/Result, when open: a share of the editor column. */
+  .lab-ws .lab-console[data-open] {
+    height: clamp(120px, calc(var(--lab-console, 0.42) * 100%), 75%);
+  }
+
+  /* A splitter: a 1 px line in the row with a 9 px hit area over it; ember while hovered, focused or dragged. */
+  .lab-split {
+    display: block;
+    position: relative;
+    z-index: 5;
+    flex: 0 0 1px;
+    background: var(--lv2-line);
+    touch-action: none;
+    outline: none;
+  }
+
+  .lab-split[aria-orientation="vertical"] {
+    width: 1px;
+    cursor: col-resize;
+  }
+
+  .lab-split[aria-orientation="horizontal"] {
+    height: 1px;
+    cursor: row-resize;
+  }
+
+  .lab-split::before {
+    content: "";
+    position: absolute;
+    inset: 0 -4px;
+  }
+
+  .lab-split[aria-orientation="horizontal"]::before {
+    inset: -4px 0;
+  }
+
+  .lab-split::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: transparent;
+    transition: background-color var(--lv2-dur-fast) var(--lv2-ease);
+  }
+
+  .lab-split:hover::after,
+  .lab-split[data-dragging]::after,
+  .lab-split:focus-visible::after {
+    inset: 0 -1px;
+    background: var(--lv2-ember);
+  }
+
+  .lab-split[aria-orientation="horizontal"]:hover::after,
+  .lab-split[aria-orientation="horizontal"][data-dragging]::after,
+  .lab-split[aria-orientation="horizontal"]:focus-visible::after {
+    inset: -1px 0;
+  }
+
+  .lab-split:focus-visible {
+    outline: 2px solid var(--lv2-ember-deep);
+    outline-offset: 2px;
+  }
+}
+
+html[data-lab-drag],
+html[data-lab-drag] * {
+  user-select: none !important;
+  cursor: col-resize !important;
+}
+
+html[data-lab-drag="row"],
+html[data-lab-drag="row"] * {
+  cursor: row-resize !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  html[data-lab-anim] .lab-ws [data-pane="left"],
+  html[data-lab-anim] .lab-ws [data-pane="right"],
+  .lab-split::after {
+    transition: none;
+  }
+
+  html[data-lab-anim] .lab-ws [data-pane]>[data-pane-body],
+  html[data-lab-anim] .lab-ws [data-pane]>.lab-rail {
+    animation: none;
+  }
+}
+
+/* Lab file viewer (components/v2/labs/files/*): the table and raw views on the theme's own surfaces. Nothing here
+ * marks a row or a cell as odd: whole rows (a title or notes line) have the data rows' colours and font. */
+.lab-fv-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.lab-fv-scroll:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--lv2-ember-deep);
+}
+
+.lab-fv-scroll::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+.lab-fv-scroll::-webkit-scrollbar-track {
+  background: var(--lv2-paper);
+}
+
+.lab-fv-scroll::-webkit-scrollbar-thumb {
+  background: var(--lv2-line-strong);
+  border: 3px solid var(--lv2-paper);
+  border-radius: 8px;
+}
+
+.lab-fv-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--lv2-muted);
+}
+
+.lab-fv-scroll::-webkit-scrollbar-corner {
+  background: var(--lv2-paper);
+}
+
+/* Firefox only: in Chromium scrollbar-color would switch the ::-webkit-scrollbar styles above off. */
+@supports (-moz-appearance: none) {
+  .lab-fv-scroll {
+    scrollbar-color: var(--lv2-line-strong) var(--lv2-paper);
+  }
+}
+
+.lab-csv,
+.lab-raw {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: var(--lv2-font-mono), ui-monospace, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--lv2-ink);
+}
+
+.lab-csv {
+  width: max-content;
+  min-width: 100%;
+}
+
+.lab-csv td,
+.lab-csv th {
+  padding: 6px 12px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--lv2-line);
+  white-space: pre;
+}
+
+.lab-csv td+td,
+.lab-csv th+th,
+.lab-csv th+td {
+  border-left: 1px solid var(--lv2-line);
+}
+
+.lab-csv tr[data-p="0"]>*,
+.lab-raw tr[data-p="0"]>* {
+  background: var(--lv2-card);
+}
+
+.lab-csv tr[data-p="1"]>*,
+.lab-raw tr[data-p="1"]>* {
+  background: var(--lv2-paper);
+}
+
+.lab-csv thead tr.lab-csv-head>th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--lv2-paper-2);
+  color: var(--lv2-ink);
+  font-weight: 600;
+  border-bottom: 1px solid var(--lv2-line-strong);
+}
+
+.lab-csv .lab-ln,
+.lab-raw .lab-ln {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 3.5ch;
+  padding: 6px 10px;
+  text-align: right;
+  font-weight: 400;
+  color: var(--lv2-muted);
+  user-select: none;
+  border-right: 1px solid var(--lv2-line);
+}
+
+.lab-csv thead tr.lab-csv-head>th.lab-ln {
+  z-index: 3;
+  color: var(--lv2-muted);
+  font-weight: 400;
+}
+
+.lab-csv-v {
+  display: block;
+  max-width: 28ch;
+  min-width: 2ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.lab-csv[data-wrap] .lab-csv-v {
+  max-width: 40ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+
+.lab-csv th .lab-csv-v {
+  padding-right: 6px;
+}
+
+.lab-csv-grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+
+.lab-csv-grip:hover,
+.lab-csv-grip[data-dragging] {
+  background: linear-gradient(to right, transparent 6px, var(--lv2-ember) 6px);
+}
+
+.lab-raw {
+  width: max-content;
+  min-width: 100%;
+}
+
+.lab-raw[data-wrap] {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.lab-raw[data-wrap] col.lab-ln-col {
+  width: 6ch;
+}
+
+.lab-raw td {
+  padding: 1px 12px;
+  white-space: pre;
+  vertical-align: top;
+}
+
+.lab-raw .lab-ln {
+  padding: 1px 10px;
+}
+
+.lab-raw[data-wrap] td.lab-raw-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* An empty line keeps its height without adding a character to the text. */
+.lab-raw-text:empty::before,
+.lab-csv-whole:empty::before {
+  content: "\200b";
+}
+
+.lab-csv[data-wrap] .lab-csv-whole {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lab-raw-cut {
+  color: var(--lv2-muted);
+  font-style: italic;
+}
+
+/* JSON tokens (lezer's classHighlighter) on the theme's surfaces, each ≥ 4.5:1 on --lv2-card and --lv2-paper. */
+.lab-raw .tok-string {
+  color: #1d6b34;
+}
+
+.lab-raw .tok-number {
+  color: #0b4f8a;
+}
+
+.lab-raw .tok-atom,
+.lab-raw .tok-bool,
+.lab-raw .tok-literal,
+.lab-raw .tok-keyword {
+  color: #7a2d9c;
+}
+
+.lab-raw .tok-punctuation {
+  color: var(--lv2-ink-2);
+}
+
+html[data-lv2-theme="dark"] .lv2 .lab-raw .tok-string {
+  color: #8fd19e;
+}
+
+html[data-lv2-theme="dark"] .lv2 .lab-raw .tok-number {
+  color: #8cc4ff;
+}
+
+html[data-lv2-theme="dark"] .lv2 .lab-raw .tok-atom,
+html[data-lv2-theme="dark"] .lv2 .lab-raw .tok-bool,
+html[data-lv2-theme="dark"] .lv2 .lab-raw .tok-literal,
+html[data-lv2-theme="dark"] .lv2 .lab-raw .tok-keyword {
+  color: #d7b3ff;
+}
+
+/* ── Pro locks follow the stored plan (html[data-plan], set before paint by PlanHintScript and kept by client.ts) ──
+   `.lv2-pro-lock` marks anything that says "this needs Pro": gone for Pro, kept but invisible while the plan is
+   unknown (no layout shift), shown for free and signed-out learners. `.lv2-pro-only` is the opposite. */
+html[data-plan="pro"] .lv2-pro-lock {
+  display: none !important;
+}
+
+html:not([data-plan="free"]):not([data-plan="anon"]):not([data-plan="pro"]) .lv2-pro-lock,
+html:not([data-plan]) .lv2-pro-lock {
+  visibility: hidden;
+}
+
+.lv2-pro-only {
+  display: none;
+}
+
+html[data-plan="pro"] .lv2-pro-only {
+  display: inline-flex;
+}
+
+html[data-plan="pro"] .lv2-nonpro-only {
+  display: none !important;
+}
+
+/* ── Search: the focus ring is the field's own edge, drawn inside the dialog so nothing clips it ── */
+.lv2 .lv2-search-input:focus-visible {
+  outline: none;
+}
+
+.lv2-search-field {
+  border-radius: var(--lv2-r-md) var(--lv2-r-md) 0 0;
+}
+
+.lv2-search-field:focus-within {
+  box-shadow: inset 0 0 0 2px var(--lv2-ember);
+}
+
+/* ── Live cohort (/cohort) ─────────────────────────────────────────────── */
+/* The price card's border: a conic gradient that turns slowly. Reduced motion stops it (the global rule above). */
+@property --lv2-orbit-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+.lv2-orbit {
+  position: relative;
+  isolation: isolate;
+}
+.lv2-orbit::before {
+  content: "";
+  position: absolute;
+  inset: -1.5px;
+  z-index: -1;
+  border-radius: inherit;
+  background: conic-gradient(from var(--lv2-orbit-angle),
+      var(--lv2-line-strong) 0deg,
+      var(--lv2-ember) 70deg,
+      var(--lv2-volt) 120deg,
+      var(--lv2-line-strong) 190deg,
+      var(--lv2-line-strong) 360deg);
+  animation: lv2-orbit 7s linear infinite;
+}
+.lv2-orbit::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--lv2-card);
+}
+@keyframes lv2-orbit {
+  to {
+    --lv2-orbit-angle: 360deg;
+  }
+}
+/* FAQ: native <details>, the plus turns into a cross. */
+.lv2-faq summary {
+  list-style: none;
+  cursor: pointer;
+}
+.lv2-faq summary::-webkit-details-marker {
+  display: none;
+}
+.lv2-faq .lv2-faq-plus {
+  transition: transform var(--lv2-dur-base) var(--lv2-ease);
+}
+.lv2-faq[open] .lv2-faq-plus {
+  transform: rotate(45deg);
+}
+.lv2-faq[open] .lv2-faq-a {
+  animation: lv2-rise 0.45s var(--lv2-ease) both;
+}

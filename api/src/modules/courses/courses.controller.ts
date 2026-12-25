@@ -1,0 +1,162 @@
+import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Response } from 'express';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
+import { LearnerGuard, LearnerThrottlerGuard } from '../learner/learner.guard';
+import { CourseNarrationService, isVoice } from './course-narration.service';
+import { CourseProgressService } from './course-progress.service';
+import { CoursesService } from './courses.service';
+import { AnswerDto, CatalogueQueryDto, CourseRequestDto, CourseSlugParam, DrillParams, LangQuery, LessonParams, TaskParams, WeekParams } from './dto/courses.dto';
+import { LANGUAGES } from '../../services/sarvam/sarvam';
+import { createContextLogger } from '../../logger/winston.logger';
+const log = createContextLogger('CoursesController');
+
+type Authed = { coachUser: { id: string } };
+/** A gate refusal from the progress service becomes the matching HTTP error. */
+function unwrap<T extends { ok: boolean }>(r: T | { ok: false; status: number; message: string }) {
+    if (!r.ok) throw new HttpException((r as any).message, (r as any).status);
+    const { ok: _ok, ...rest } = r as any;
+    return rest;
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Courses on demand (heyy.coach). Reading is public; asking, progress and practice use the learner's anonymous session. */
+@Controller('courses')
+export class CoursesController {
+    constructor(
+        private readonly service: CoursesService,
+        private readonly narration: CourseNarrationService,
+        private readonly progress: CourseProgressService,
+    ) {}
+
+    @Post('lessons/:lesson/done')
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 30 } })
+    async lessonDone(@Req() req: Authed, @Param('lesson') lesson: string) {
+        if (!UUID.test(lesson)) throw new NotFoundException();
+        const r = await this.progress.lessonDone(req.coachUser.id, lesson);
+        if (!r) throw new NotFoundException('No such lesson.');
+        return { message: 'Lesson done.', statusCode: HttpStatus.OK, data: r };
+    }
+
+    @Get(':slug/progress')
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 60 } })
+    async courseProgress(@Req() req: Authed, @Param() p: CourseSlugParam) {
+        const r = await this.progress.courseProgress(req.coachUser.id, p.slug);
+        if (!r) throw new NotFoundException('No such course.');
+        return { message: 'Progress.', statusCode: HttpStatus.OK, data: r };
+    }
+
+    @Get(':slug/weeks/:week/practice')
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 60 } })
+    async practice(@Req() req: Authed, @Param() p: WeekParams) {
+        return { message: 'Practice.', statusCode: HttpStatus.OK, data: unwrap(await this.progress.practice(req.coachUser.id, p.slug, p.week)) };
+    }
+
+    @Post(':slug/weeks/:week/practice/drills/:drill')
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 30 } })
+    async drill(@Req() req: Authed, @Param() p: DrillParams, @Body() dto: AnswerDto) {
+        return { message: 'Answer checked.', statusCode: HttpStatus.OK, data: unwrap(await this.progress.answerDrill(req.coachUser.id, p.slug, p.week, p.drill, dto.answer)) };
+    }
+
+    @Post(':slug/weeks/:week/practice/:kind')
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 10 } })
+    async task(@Req() req: Authed, @Param() p: TaskParams, @Body() dto: AnswerDto) {
+        return { message: 'Reviewed.', statusCode: HttpStatus.OK, data: unwrap(await this.progress.submitTask(req.coachUser.id, p.slug, p.week, p.kind, dto.answer)) };
+    }
+
+    /**
+     * One tutor line's audio in a language, made on first request (Sarvam Translate + Bulbul) and stored. Public: an
+     * audio fetch carries no session, and only lines in the lesson's own plan can be spoken. Declared before ':slug'
+     * so the static prefix wins.
+     */
+    @Get('narration/:lesson/:voice/:clip')
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 300 } })
+    async narrationClip(@Param('lesson') lesson: string, @Param('voice') voice: string, @Param('clip') clip: string, @Res() res: Response) {
+        const key = clip.match(/^([0-9a-f]{16})\.mp3$/)?.[1];
+        if (!UUID.test(lesson) || !isVoice(voice) || !key) return res.status(HttpStatus.NOT_FOUND).json({ statusCode: 404, message: 'Not found' });
+        try {
+            const mp3 = await this.narration.clip(lesson, voice, key);
+            if (!mp3) return res.status(HttpStatus.NOT_FOUND).json({ statusCode: 404, message: 'Not found' });
+            res.setHeader('Content-Type', 'audio/mpeg');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+            return res.end(mp3);
+        } catch (err: any) {
+            log.error('narration clip failed', { lesson, voice, clip: key, err: String(err?.message ?? err).slice(0, 300) });
+            // The tutor falls back to the browser's voice for a line that fails.
+            return res.status(HttpStatus.SERVICE_UNAVAILABLE).json({ statusCode: 503, message: 'Narration is not available right now.' });
+        }
+    }
+
+    @Post('requests')
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 6 } })
+    async request(@Req() req: Authed, @Body() dto: CourseRequestDto) {
+        const data = await this.service.request(req.coachUser.id, dto.topic);
+        return { message: 'Course request.', statusCode: HttpStatus.OK, data };
+    }
+
+    @Get('mine')
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 60 } })
+    async mine(@Req() req: Authed) {
+        const [courses, running] = await Promise.all([this.service.mine(req.coachUser.id), this.service.running(req.coachUser.id)]);
+        return { message: 'Your courses.', statusCode: HttpStatus.OK, data: { courses, running } };
+    }
+
+    @Get()
+    async catalogue(@Query() q: CatalogueQueryDto) {
+        return { message: 'Course catalogue.', statusCode: HttpStatus.OK, data: await this.service.catalogue(q) };
+    }
+
+    @Get('live')
+    async live() {
+        return { message: 'Courses being written.', statusCode: HttpStatus.OK, data: await this.service.live() };
+    }
+
+    /** The languages a learner can pick, with their names. */
+    @Get('languages/all')
+    languages() {
+        return { message: 'Languages.', statusCode: HttpStatus.OK, data: LANGUAGES.map(({ code, name, native }) => ({ code, name, native })) };
+    }
+
+    @Get(':slug')
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 120 } })
+    async course(@Param() p: CourseSlugParam) {
+        const data = await this.service.course(p.slug);
+        if (!data) throw new NotFoundException('No such course.');
+        return { message: 'Course.', statusCode: HttpStatus.OK, data };
+    }
+
+    @Get(':slug/weeks/:week/lessons/:lesson')
+    async lesson(@Param() p: LessonParams, @Query() q: LangQuery) {
+        const data = await this.service.lesson(p.slug, p.week, p.lesson, q.lang ?? 'en-IN');
+        if (!data) throw new NotFoundException('No such lesson.');
+        return { message: 'Lesson.', statusCode: HttpStatus.OK, data };
+    }
+
+    /** The lesson's sections in another language (Sarvam Translate), made once per lesson and language, then stored. */
+    @Get(':slug/weeks/:week/lessons/:lesson/translation')
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 20 } })
+    async translation(@Param() p: LessonParams, @Query() q: LangQuery) {
+        if (!q.lang || q.lang === 'en-IN') throw new NotFoundException('Choose a language.');
+        const data = await this.service.translation(p.slug, p.week, p.lesson, q.lang);
+        if (!data) throw new NotFoundException('No such lesson.');
+        return { message: 'Translation.', statusCode: HttpStatus.OK, data };
+    }
+
+}

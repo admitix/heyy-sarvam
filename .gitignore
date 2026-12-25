@@ -1,0 +1,29 @@
+# Dependencies and builds
+node_modules/
+dist/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local data
+.clarify-audio/
+.clarify-voice/
+logs/
+*.log
+
+# Generated at install (onnxruntime-web)
+web/public/hey-coach/ort/
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/

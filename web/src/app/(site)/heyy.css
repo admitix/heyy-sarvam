@@ -1,0 +1,458 @@
+/* heyy.coach: the landing page, the catalogue and the course build tracker. Scoped under .lv2 (SiteFrame) so the
+   design tokens from v2.css apply. Every animation stops for prefers-reduced-motion (bottom of the file). */
+
+.lv2 .heyy-title {
+  font-size: clamp(2.9rem, 7.4vw, 5.6rem);
+  line-height: 0.98;
+  letter-spacing: -0.045em;
+  font-weight: 650;
+}
+
+.lv2 .heyy-serif {
+  font-family: var(--font-instrument-serif), Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  color: var(--lv2-ember);
+}
+
+.lv2 .heyy-h2 {
+  font-size: clamp(2rem, 4.2vw, 3.1rem);
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  font-weight: 650;
+}
+
+/* Hero glow */
+.lv2 .heyy-hero-glow {
+  position: absolute;
+  inset: -20% -10% auto;
+  height: 620px;
+  background:
+    radial-gradient(40% 50% at 30% 40%, rgb(var(--lv2-volt-rgb) / 0.28), transparent 70%),
+    radial-gradient(35% 45% at 72% 35%, color-mix(in srgb, var(--lv2-ember) 22%, transparent), transparent 70%);
+  filter: blur(30px);
+  pointer-events: none;
+}
+
+/* Floating hero cards */
+@keyframes heyy-bob {
+
+  0%,
+  100% {
+    translate: 0 0;
+  }
+
+  50% {
+    translate: 0 -12px;
+  }
+}
+
+.lv2 .heyy-float {
+  animation: heyy-bob 7s ease-in-out infinite;
+}
+
+.lv2 .heyy-float-b {
+  animation-duration: 8.5s;
+  animation-delay: -2s;
+}
+
+.lv2 .heyy-float-c {
+  animation-duration: 6.5s;
+  animation-delay: -4s;
+}
+
+.lv2 .heyy-float-d {
+  animation-duration: 9s;
+  animation-delay: -1s;
+}
+
+@keyframes heyy-fill {
+  0% {
+    width: 12%;
+  }
+
+  100% {
+    width: 78%;
+  }
+}
+
+.lv2 .heyy-fill {
+  animation: heyy-fill 6s ease-in-out infinite alternate;
+}
+
+/* Live dot */
+@keyframes heyy-ping {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lv2-ember) 60%, transparent);
+  }
+
+  100% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+
+.lv2 .heyy-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--lv2-ember);
+  animation: heyy-ping 1.6s ease-out infinite;
+}
+
+/* "Checking..." dots */
+@keyframes heyy-dots {
+  0% {
+    content: "";
+  }
+
+  25% {
+    content: ".";
+  }
+
+  50% {
+    content: "..";
+  }
+
+  75% {
+    content: "...";
+  }
+}
+
+.lv2 .heyy-dots::after {
+  content: "";
+  animation: heyy-dots 1.2s steps(1) infinite;
+}
+
+/* Marquee */
+.lv2 .heyy-marquee {
+  display: flex;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+}
+
+@keyframes heyy-marquee {
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+.lv2 .heyy-marquee-track {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.5rem;
+  padding-right: 0.5rem;
+  animation: heyy-marquee 60s linear infinite;
+}
+
+.lv2 .heyy-marquee:hover .heyy-marquee-track {
+  animation-play-state: paused;
+}
+
+/* Build tracker */
+.lv2 .heyy-build-grid {
+  background-image:
+    linear-gradient(rgb(var(--lv2-paper-rgb) / 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(var(--lv2-paper-rgb) / 0.12) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: radial-gradient(ellipse at 20% 0%, #000, transparent 70%);
+}
+
+@keyframes heyy-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.lv2 .heyy-orb {
+  box-shadow: 0 0 0 6px rgb(var(--lv2-volt-rgb) / 0.18), 0 0 40px rgb(var(--lv2-volt-rgb) / 0.45);
+}
+
+.lv2 .heyy-orb-spin::before {
+  content: "";
+  position: absolute;
+  inset: -7px;
+  border-radius: 999px;
+  border: 2px dashed rgb(var(--lv2-volt-rgb) / 0.7);
+  animation: heyy-spin 6s linear infinite;
+}
+
+@keyframes heyy-spark {
+  0% {
+    left: -6rem;
+  }
+
+  100% {
+    left: 100%;
+  }
+}
+
+.lv2 .heyy-spark {
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.55), transparent);
+  animation: heyy-spark 1.8s ease-in-out infinite;
+}
+
+@keyframes heyy-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.lv2 .heyy-shimmer {
+  background: linear-gradient(100deg, transparent 20%, rgb(var(--lv2-volt-rgb) / 0.14) 50%, transparent 80%);
+  animation: heyy-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes heyy-scribble {
+
+  0%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+
+  25% {
+    transform: translate(2px, -1px) rotate(-8deg);
+  }
+
+  50% {
+    transform: translate(-1px, 1px) rotate(4deg);
+  }
+
+  75% {
+    transform: translate(1px, 0) rotate(-4deg);
+  }
+}
+
+.lv2 .heyy-scribble {
+  animation: heyy-scribble 0.9s ease-in-out infinite;
+}
+
+@keyframes heyy-wobble {
+
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+
+  33% {
+    transform: translate(2px, -2px);
+  }
+
+  66% {
+    transform: translate(-2px, 1px);
+  }
+}
+
+.lv2 .heyy-wobble {
+  animation: heyy-wobble 1.4s ease-in-out infinite;
+}
+
+@keyframes heyy-pulse {
+
+  0%,
+  100% {
+    opacity: 1;
+    scale: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+    scale: 0.7;
+  }
+}
+
+.lv2 .heyy-pulse {
+  animation: heyy-pulse 1s ease-in-out infinite;
+}
+
+@keyframes heyy-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.lv2 .heyy-caret {
+  animation: heyy-caret 1s steps(1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .lv2 .heyy-float,
+  .lv2 .heyy-fill,
+  .lv2 .heyy-live-dot,
+  .lv2 .heyy-dots::after,
+  .lv2 .heyy-marquee-track,
+  .lv2 .heyy-orb-spin::before,
+  .lv2 .heyy-spark,
+  .lv2 .heyy-shimmer,
+  .lv2 .heyy-scribble,
+  .lv2 .heyy-wobble,
+  .lv2 .heyy-pulse,
+  .lv2 .heyy-caret {
+    animation: none;
+  }
+
+  .lv2 .heyy-marquee {
+    overflow-x: auto;
+  }
+}
+
+/* The ask box's form carries the focus ring; the site-wide input outline would draw a second box inside it. */
+.lv2 .heyy-ask-input:focus,
+.lv2 .heyy-ask-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* ── Landing motion (v2) ── */
+.lv2 .heyy-grid-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgb(var(--lv2-ink-rgb, 10 10 8) / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(var(--lv2-ink-rgb, 10 10 8) / 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse at 50% 30%, #000 10%, transparent 70%);
+}
+
+@keyframes heyy-rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+    filter: blur(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+.lv2 .heyy-rise {
+  animation: heyy-rise 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.lv2 .heyy-d1 {
+  animation-delay: 0.12s;
+}
+
+.lv2 .heyy-d2 {
+  animation-delay: 0.24s;
+}
+
+.lv2 .heyy-pill-in {
+  animation: heyy-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes heyy-shine {
+  0% {
+    background-position: 200% 0;
+  }
+
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.lv2 .heyy-shine {
+  background: linear-gradient(100deg, var(--lv2-ember) 30%, #ff8a4c 45%, var(--lv2-ember) 60%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: heyy-shine 6s linear infinite;
+}
+
+.lv2 .heyy-caret-inline {
+  animation: heyy-caret 1s steps(1) infinite;
+  margin-left: 1px;
+  color: var(--lv2-ember);
+}
+
+@keyframes heyy-ring-soft {
+  0% {
+    box-shadow: 0 0 0 0 rgb(214 255 46 / 0.6);
+  }
+
+  100% {
+    box-shadow: 0 0 0 14px rgb(214 255 46 / 0);
+  }
+}
+
+.lv2 .heyy-live-ring-soft {
+  animation: heyy-ring-soft 2s ease-out infinite;
+}
+
+.lv2 .heyy-step,
+.lv2 .heyy-feature {
+  transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.lv2 .heyy-step:hover {
+  transform: translateY(-4px);
+  border-color: var(--lv2-ink);
+  box-shadow: var(--lv2-elev-stamp);
+}
+
+.lv2 .heyy-feature:hover {
+  transform: translateY(-4px);
+  border-color: rgb(214 255 46 / 0.4);
+}
+
+.lv2 .heyy-cover {
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lv2 .heyy-card:hover .heyy-cover {
+  transform: scale(1.04);
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .lv2 .heyy-rise,
+  .lv2 .heyy-pill-in,
+  .lv2 .heyy-shine,
+  .lv2 .heyy-caret-inline,
+  .lv2 .heyy-live-ring-soft {
+    animation: none;
+  }
+
+  .lv2 .heyy-shine {
+    color: var(--lv2-ember);
+    background: none;
+  }
+}
+
+@keyframes heyy-node-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgb(214 255 46 / 0.6);
+  }
+
+  100% {
+    box-shadow: 0 0 0 10px rgb(214 255 46 / 0);
+  }
+}
+
+.lv2 .heyy-node-pulse {
+  animation: heyy-node-pulse 1.4s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv2 .heyy-node-pulse {
+    animation: none;
+  }
+}
+
+/* Accessibility (axe, WCAG 2.1 AA): bright ember on cream is 2.7-3.4:1 for small labels. Ember text on heyy pages uses
+ * a deeper shade in the light theme (about 5:1 on paper, 4.6:1 on paper-2); fills and the dark theme are unchanged. */
+html:not([data-lv2-theme="dark"]) .lv2 .text-\[var\(--lv2-ember\)\] {
+  color: #b02e08;
+}

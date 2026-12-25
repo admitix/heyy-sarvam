@@ -1,0 +1,3 @@
+[submodule "api/src/core"]
+	path = api/src/core
+	url = https://github.com/admitix/heyy-core.git

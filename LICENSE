@@ -1,0 +1,25 @@
+heyy.coach (heyy-sarvam)
+Copyright (c) 2026 Admitix. All rights reserved.
+
+This repository is published so that it can be read and evaluated, including by the
+judges and automated reviewers of the Sarvam Year-End Hackathon 2026.
+
+You may view the source code in this repository for that purpose.
+
+You may not, without prior written permission from Admitix:
+  - copy, modify, merge, publish, distribute, sublicense or sell the code or any
+    part of it;
+  - use the code, or any part of it, in another product or service;
+  - use the code, its prompts or its outputs to train or evaluate machine-learning
+    models.
+
+The private components referenced by this repository (api/src/core) are not part of
+this publication and are not licensed to you.
+
+Third-party components keep their own licences. See THIRD_PARTY_NOTICES.md.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+IN NO EVENT SHALL ADMITIX BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING
+FROM THE SOFTWARE OR ITS USE.
+
+Contact: suyash@admitix.in
