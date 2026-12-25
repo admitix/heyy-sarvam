@@ -4,7 +4,7 @@ import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
 import { isLanguage, translate, translateUsd } from '../../services/sarvam/sarvam';
 import { embed, intake, judgeSame } from '../../core/courses/course-ai';
-import { gemmaSafety } from '../../core/courses/course-safety';
+import { gemmaSafety } from './course-safety';
 import { CourseNarrationService } from './course-narration.service';
 import { CourseSpendService } from './course-spend.service';
 import { courseLessonKey } from '../../core/courses/course-tutor';

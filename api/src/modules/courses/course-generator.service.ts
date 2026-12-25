@@ -16,7 +16,7 @@ import {
 import { CourseSpendService } from './course-spend.service';
 import { courseLessonKey, writeTutorPlan } from '../../core/courses/course-tutor';
 import { writePractice } from '../../core/courses/course-practice';
-import { gemmaSafety } from '../../core/courses/course-safety';
+import { gemmaSafety } from './course-safety';
 import { CoursesService, slugify } from './courses.service';
 
 const log = createContextLogger('CourseGenerator');
