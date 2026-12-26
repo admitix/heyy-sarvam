@@ -92,9 +92,10 @@ export const TEACHER_SCHEMA = obj({
     takeaway: s('The single line to remember, at most 14 words. Written boxed on the board at the end.'),
     scenes: {
         type: 'array',
-        description: '3 to 5 scenes. Together they teach the answer from the example to the lesson idea.',
+        description: '2 or 3 scenes. Together they teach the answer from the example to the lesson idea.',
+        maxItems: 3,
         items: obj({
-            say: s('What the coach says in this scene: 35 to 90 words, spoken, in the learner\'s language. No markdown, no lists.'),
+            say: s('What the coach says in this scene: 25 to 60 words, spoken, in the learner\'s language. No markdown, no lists.'),
             heading: s('Chalk heading for this scene, at most 6 words.'),
             drawing: {
                 anyOf: [
@@ -193,15 +194,29 @@ const spoken = (v: unknown) =>
 
 export class BoardError extends Error {}
 
+/** A Hey Coach answer has at most this many scenes, each spoken line at most SAY_MAX_WORDS words. */
+export const MAX_SCENES = 3;
+export const SAY_MAX_WORDS = 60;
+
+/** A spoken line cut to `max` words, at the last sentence end inside the limit when there is one. */
+export function capWords(say: string, max = SAY_MAX_WORDS): string {
+    const words = say.split(/\s+/).filter(Boolean);
+    if (words.length <= max) return say;
+    const head = words.slice(0, max).join(' ');
+    const end = Math.max(head.lastIndexOf('. '), head.lastIndexOf('? '), head.lastIndexOf('! '), head.lastIndexOf('। '));
+    if (end > head.length / 2) return head.slice(0, end + 1);
+    return /[.?!।]$/.test(head) ? head : `${head.replace(/[,;:]$/, '')}.`;
+}
+
 /**
  * Clamps a teacher draft into a renderable clarification. Unknown `at` phrases are spread through the scene so
  * nothing is hidden for good. Throws BoardError when too little is left to teach with.
  */
 export function sanitise(d: DraftClarification): Clarification {
-    const scenesIn = Array.isArray(d?.scenes) ? d.scenes.slice(0, 5) : [];
+    const scenesIn = Array.isArray(d?.scenes) ? d.scenes.slice(0, MAX_SCENES) : [];
     const scenes: Scene[] = [];
     for (const raw of scenesIn) {
-        const say = spoken(raw?.say);
+        const say = capWords(spoken(raw?.say));
         const nWords = say.split(/\s+/).filter(Boolean).length;
         if (nWords < 8) continue;
         const w = (at: unknown, slot: number, slots: number) => {

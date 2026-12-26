@@ -9,6 +9,7 @@ import { CoursesModule } from './modules/courses/courses.module';
 import { AccessModule, SiteThrottlerGuard } from './modules/access/access.guard';
 import { createContextLogger } from './logger/winston.logger';
 import { sarvamConfigured } from './services/sarvam/sarvam';
+import { BudgetError, SarvamLedgerStore } from './services/sarvam/budget';
 
 /**
  * Accounts and Pro billing live in the private submodule src/core. When it is checked out, its AccountModule and
@@ -53,9 +54,12 @@ export class CustomExceptionFilter implements ExceptionFilter {
         const body = exception.getResponse();
         const raw =
             typeof body === 'object' && body && 'message' in body ? (body as { message: unknown }).message : body;
-        const message = status >= 500 ? 'Something went wrong. Try again.' : String(Array.isArray(raw) ? raw[0] : raw);
+        // A Sarvam budget refusal (503) keeps its plain message; other 5xx bodies never carry detail.
+        const budget = exception instanceof BudgetError;
+        const message = status >= 500 && !budget ? 'Something went wrong. Try again.' : String(Array.isArray(raw) ? raw[0] : raw);
 
-        if (status >= 500) errorLog.error(`${request.method} ${request.path} ${status}`, { stack: exception.stack });
+        if (budget) errorLog.warn(`${request.method} ${request.path} ${status}`, { reason: (exception as BudgetError).reason });
+        else if (status >= 500) errorLog.error(`${request.method} ${request.path} ${status}`, { stack: exception.stack });
         else if (status !== 404) errorLog.warn(`${request.method} ${request.path} ${status}`, { message });
 
         response
@@ -106,6 +110,8 @@ export class HealthController {
         CoursesModule,
     ],
     providers: [
+        // Points the Sarvam rupee ledger at Postgres, in the API and the worker alike.
+        SarvamLedgerStore,
         { provide: APP_FILTER, useClass: CustomExceptionFilter },
         { provide: APP_GUARD, useClass: SiteThrottlerGuard },
     ],

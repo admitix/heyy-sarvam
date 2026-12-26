@@ -444,7 +444,7 @@ function WeekRow({ c, w, pct }: { c: CourseDetail; w: CourseWeek; pct?: number }
               ))}
             </ol>
           ) : null}
-          {w.lessons.length > 0 && w.has_practice && (
+          {w.lessons.some((l) => l.status === "ready") && (
             <Link href={`/c/${c.slug}/${w.n}/practice`} className="mt-2 flex items-center gap-3 rounded-2xl border border-dashed border-[var(--lv2-line-strong)] px-3 py-3 font-medium text-[var(--lv2-ink)] hover:border-[var(--lv2-ink)]">
               <ClipboardCheck aria-hidden size={16} className="text-[var(--lv2-ember)]" />
               <span className="flex-1">Practice: drills, a lab and a real-world task</span>
@@ -459,7 +459,7 @@ function WeekRow({ c, w, pct }: { c: CourseDetail; w: CourseWeek; pct?: number }
                 ))}
               </ul>
               <p className="text-[13px] text-[var(--lv2-muted)]">
-                {pro && hasPro ? "We write this week for you when you finish 80% of the week before." : pro ? "Pro week. We write it when a Pro learner finishes 80% of the week before." : "Lessons are written next."}
+                {pro && hasPro ? "We write each lesson of this week when you finish the one before." : pro ? "Pro week. Its lessons are written when a Pro learner reaches them." : "Each lesson is written when you finish the one before."}
               </p>
             </div>
           )}

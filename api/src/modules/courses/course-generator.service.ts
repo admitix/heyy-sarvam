@@ -13,7 +13,7 @@ import {
     tidyLesson,
     writeLesson,
 } from './course-ai';
-import { CourseSpendService } from './course-spend.service';
+import { BudgetError, ledger } from '../../services/sarvam/budget';
 import { courseLessonKey, writeTutorPlan } from './course-tutor';
 import { writePractice } from './course-practice';
 import { gemmaSafety } from './course-safety';
@@ -28,29 +28,30 @@ const MAX_ATTEMPTS = 3;
 /** Writes per lesson: the first draft plus up to this many fixes after the checks or the reviewer. */
 const MAX_REWRITES = 2;
 
-type Job = { id: string; course_id: string; week_n: number; request_id: string | null; attempts: number };
+type Job = { id: string; course_id: string; week_n: number; lesson_n: number | null; request_id: string | null; attempts: number };
 
 /**
  * The course worker. Runs where crons run (the single worker instance, CRON_ENABLED != 'false') when
  * COURSES_ENABLED=true. Jobs live in course_jobs and are claimed with FOR UPDATE SKIP LOCKED, so a second worker
- * would never take the same job. Every step is resumable: a restarted job keeps the outline, the week plan and the
- * lessons already written, and continues from the first unfinished lesson.
+ * would never take the same job.
+ *
+ * Lessons are written on demand, one per job: a new course gets its outline, week 1's plan and lesson 1 (with its
+ * tutor plan); lesson N+1 is queued when a signed-in learner finishes lesson N (course-progress.service.ts). A week's
+ * practice is written when an account first opens it. Every step is resumable: a restarted job keeps the outline
+ * and the week plan. While the day's Sarvam budget is used up, jobs stay queued and nothing is lost.
  */
 @Injectable()
 export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdown {
     private timer: NodeJS.Timeout | null = null;
     private running = new Map<string, AbortController>();
     private readonly slots = Math.max(1, Number(process.env.COURSES_WORKERS || 2));
-    /** Tutor plans are written alongside lessons, in their own slots, so lesson writing never waits for them. */
+    /** Retries of tutor plans that failed in their lesson's job, in their own slot. */
     private tutoring = new Set<string>();
-    private readonly tutorSlots = Math.max(1, Number(process.env.COURSES_TUTOR_WORKERS || 2));
-    /** Backfilled practice: one week at a time, it is cheap and never urgent. */
+    private readonly tutorSlots = 1;
+    /** Practice an account asked for: one week at a time. */
     private extra: Promise<void> | null = null;
 
-    constructor(
-        @InjectDataSource() private readonly db: DataSource,
-        private readonly spend: CourseSpendService,
-    ) {}
+    constructor(@InjectDataSource() private readonly db: DataSource) {}
 
     onModuleInit() {
         // COURSES_WORKER=true runs the worker without the other crons (local development).
@@ -75,14 +76,15 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
     }
 
     private async tick() {
-        // Over the day's Sarvam budget: queued work waits for tomorrow (jobs stay queued, nothing is lost).
-        if (!(await this.spend.withinBudget().catch(() => true))) return;
-        if (!this.extra)
+        // Practice has its own share of the budget; when it is used up, practice waits (nothing is lost).
+        if (!this.extra && (await ledger.allows('practice').catch(() => false)))
             this.extra = this.extras()
                 .catch((err) => {
                     log.error('course extras failed', { err: String(err).slice(0, 300) });
                 })
                 .finally(() => (this.extra = null));
+        // Over the day's Sarvam budget for courses: queued lessons wait for tomorrow (jobs stay queued).
+        if (!(await ledger.allows('courses').catch(() => false))) return;
         while (this.tutoring.size < this.tutorSlots) {
             const id = await this.claimTutor().catch((err) => {
                 log.error('tutor claim failed', { err: String(err) });
@@ -108,15 +110,15 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
     }
 
     /**
-     * The next ready lesson with no tutor plan: every lesson of every course gets one by default, including lessons
-     * written before this existed. Lesson 1s first (they decide whether a learner stays), then oldest first.
+     * A ready lesson whose tutor plan failed in its own job (tutor_error set), for another try. Lessons that never had
+     * a plan written are left alone: plans are written with their lesson, never in the background.
      */
     private async claimTutor(): Promise<string | null> {
         const rows = await this.db.query(
             `UPDATE course_lessons SET tutor_locked_at = now(), tutor_attempts = tutor_attempts + 1
              WHERE id = (
                 SELECT l.id FROM course_lessons l JOIN courses c ON c.id = l.course_id
-                WHERE l.status = 'ready' AND l.tutor IS NULL AND l.tutor_attempts < 3 AND c.status <> 'hidden'
+                WHERE l.status = 'ready' AND l.tutor IS NULL AND l.tutor_error IS NOT NULL AND l.tutor_attempts < 3 AND c.status <> 'hidden'
                   AND (l.tutor_locked_at IS NULL OR l.tutor_locked_at < now() - interval '10 minutes')
                 ORDER BY l.n, l.updated_at FOR UPDATE OF l SKIP LOCKED LIMIT 1)
              RETURNING id`,
@@ -125,6 +127,7 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
         return list[0]?.id ?? null;
     }
 
+    /** Writes and stores a lesson's tutor plan. Failures are logged and kept in tutor_error (BudgetError is thrown). */
     private async tutor(lessonId: string) {
         const t0 = Date.now();
         try {
@@ -146,7 +149,6 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
             await this.db.query(`UPDATE course_lessons SET tutor = $2, tutor_error = NULL, tutor_locked_at = NULL WHERE id = $1`, [lessonId, JSON.stringify(out.plan)]);
             await this.db.query(`UPDATE course_lessons SET cost_usd = cost_usd + $2 WHERE id = $1`, [lessonId, out.usd]);
             await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [r.course_id, out.usd]);
-            await this.spend.add(out.usd);
             const steps = out.plan.chapters.reduce((n, c) => n + c.steps.length, 0);
             const chars = out.plan.chapters.reduce((n, c) => n + c.steps.reduce((m, s) => m + s.say.length + (s.noteSay?.length ?? 0) + (s.boardSay?.length ?? 0), 0), 0);
             log.info('tutor plan written', {
@@ -162,6 +164,11 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
         } catch (err: any) {
             const msg = String(err?.message ?? err).slice(0, 500);
             log.error('tutor plan failed', { lessonId, err: msg });
+            if (err instanceof BudgetError) {
+                // Out of budget: try again tomorrow (the retry slot only runs while there is budget).
+                await this.db.query(`UPDATE course_lessons SET tutor_error = $2, tutor_locked_at = NULL WHERE id = $1`, [lessonId, msg]).catch(() => undefined);
+                throw err;
+            }
             // Try again in about a minute (claimTutor treats a lock older than 10 minutes as free).
             await this.db
                 .query(`UPDATE course_lessons SET tutor_error = $2, tutor_locked_at = now() - interval '9 minutes' WHERE id = $1`, [lessonId, msg])
@@ -176,7 +183,8 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
              FROM course_weeks w JOIN courses c ON c.id = w.course_id WHERE w.id = $1`,
             [weekId],
         );
-        const lessons = await this.db.query(`SELECT title, summary, objectives FROM course_lessons WHERE week_id = $1 AND status = 'ready' ORDER BY n`, [weekId]);
+        // Every lesson the week plans, written or not: practice covers the whole week.
+        const lessons = await this.db.query(`SELECT title, summary, objectives FROM course_lessons WHERE week_id = $1 ORDER BY n`, [weekId]);
         if (!w || !lessons.length) return;
         await this.db.query(`UPDATE course_weeks SET practice_attempts = practice_attempts + 1, practice_locked_at = now() WHERE id = $1`, [weekId]);
         const out = await writePractice(
@@ -190,19 +198,18 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
             signal,
         );
         await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [w.course_id, out.usd]);
-        await this.spend.add(out.usd);
         if (out.problems.some((p) => /only \d+ usable|incomplete/.test(p))) throw new Error(`practice unusable: ${out.problems.join('; ')}`);
         await this.db.query(`UPDATE course_weeks SET practice = $2, practice_locked_at = NULL WHERE id = $1`, [weekId, JSON.stringify(out.practice)]);
         log.info('practice written', { weekId, drills: out.practice.drills.length, problems: out.problems.length, usd: Number(out.usd.toFixed(4)) });
     }
 
-    /** Practice for any ready week that has none yet (including weeks written before practice existed). One per tick. */
+    /** Practice for a week an account has opened (practice_wanted_at) and that has none yet. One per tick. */
     private async extras() {
         const [week] = await this.db.query(
             `SELECT w.id FROM course_weeks w JOIN courses c ON c.id = w.course_id
-             WHERE w.status = 'ready' AND w.practice IS NULL AND w.practice_attempts < 3 AND c.status <> 'hidden'
+             WHERE w.status = 'ready' AND w.practice IS NULL AND w.practice_wanted_at IS NOT NULL AND w.practice_attempts < 3 AND c.status <> 'hidden'
                AND (w.practice_locked_at IS NULL OR w.practice_locked_at < now() - interval '10 minutes')
-             ORDER BY w.n, w.updated_at LIMIT 1`,
+             ORDER BY w.practice_wanted_at LIMIT 1`,
         );
         if (week) await this.practiceFor(week.id);
     }
@@ -222,7 +229,7 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
                 WHERE (status = 'queued' AND (locked_at IS NULL OR locked_at < now() - interval '1 minute'))
                    OR (status = 'running' AND locked_at < now() - interval '${STALE_MIN} minutes')
                 ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-             RETURNING id, course_id, week_n, request_id, attempts`,
+             RETURNING id, course_id, week_n, lesson_n, request_id, attempts`,
         );
         // TypeORM returns [rows, count] for UPDATE ... RETURNING on Postgres.
         const list = Array.isArray(rows[0]) ? rows[0] : rows;
@@ -242,7 +249,6 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
         await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [courseId, usd]);
         if (lessonId)
             await this.db.query(`UPDATE course_lessons SET cost_usd = cost_usd + $2 WHERE id = $1`, [lessonId, usd]);
-        await this.spend.add(usd);
     }
 
     private async run(job: Job, signal: AbortSignal) {
@@ -252,15 +258,31 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
             const [{ usd }] = await this.db.query(`SELECT cost_usd::float AS usd FROM course_jobs WHERE id = $1`, [
                 job.id,
             ]);
-            log.info('course week generated', {
+            log.info('course lesson generated', {
                 jobId: job.id,
                 week: job.week_n,
+                lesson: job.lesson_n,
                 usd: Number(usd.toFixed(4)),
                 sec: Math.round((Date.now() - t0) / 1000),
             });
         } catch (err: any) {
             if (signal.aborted) return;
             const msg = String(err?.message ?? err).slice(0, 500);
+            if (err instanceof BudgetError) {
+                // Out of budget: the job waits in the queue (this attempt does not count) and its lesson is not lost.
+                log.warn('course job waiting for budget', { jobId: job.id, reason: err.reason });
+                await this.db.query(
+                    `UPDATE course_jobs SET status = 'queued', attempts = GREATEST(attempts - 1, 0), locked_at = now(), updated_at = now() WHERE id = $1`,
+                    [job.id],
+                );
+                await this.db.query(
+                    `UPDATE course_lessons l SET status = 'planned', updated_at = now() FROM course_weeks w
+                     WHERE l.week_id = w.id AND w.course_id = $1 AND w.n = $2 AND l.status = 'writing'`,
+                    [job.course_id, job.week_n],
+                );
+                await this.event(job.id, 'waiting_budget', 'Paused for today. It continues as soon as there is budget.');
+                return;
+            }
             const final = job.attempts >= MAX_ATTEMPTS || err instanceof Unsafe;
             log.error('course job failed', { jobId: job.id, attempt: job.attempts, final, err: msg });
             if (!final) {
@@ -285,6 +307,12 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
             );
             await this.db.query(
                 `UPDATE course_weeks SET status = 'failed', updated_at = now() WHERE course_id = $1 AND n = $2 AND status <> 'ready'`,
+                [job.course_id, job.week_n],
+            );
+            // The lesson can be asked for again (finishing the one before queues it).
+            await this.db.query(
+                `UPDATE course_lessons l SET status = 'planned', updated_at = now() FROM course_weeks w
+                 WHERE l.week_id = w.id AND w.course_id = $1 AND w.n = $2 AND l.status = 'writing'`,
                 [job.course_id, job.week_n],
             );
             if (err instanceof Unsafe)
@@ -405,8 +433,10 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
             });
         }
 
-        // 3. Each lesson: write, check, review, fix.
-        for (const l of lessons) {
+        // 3. The job's one lesson (or the week's first unwritten one): write, check, review, fix, then its tutor plan.
+        const target = job.lesson_n ? lessons.find((x) => x.n === job.lesson_n) : lessons.find((x) => x.status !== 'ready');
+        if (job.lesson_n && !target) throw new Error(`lesson ${job.lesson_n} is not in week ${week.n}`);
+        for (const l of target ? [target] : []) {
             if (l.status === 'ready') continue;
             if (signal.aborted) throw new Error('aborted');
             await this.db.query(`UPDATE course_lessons SET status = 'writing', updated_at = now() WHERE id = $1`, [
@@ -472,28 +502,24 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
             l.status = 'ready';
             await this.event(job.id, 'lesson_ready', `Lesson ${l.n} is ready: ${l.title}.`, { lesson: l.n });
             if (week.n === 1 && l.n === 1) {
-                // Lesson 1 is readable now: list the course while the rest of the week is written.
+                // Lesson 1 is readable now: list the course.
                 await this.db.query(
                     `UPDATE courses SET status = 'ready', published_at = COALESCE(published_at, now()), updated_at = now() WHERE id = $1 AND status = 'generating'`,
                     [c.id],
                 );
             }
+            // The tutor plan, in the same job: a lesson nobody asked for never gets one.
+            await this.event(job.id, 'tutor', `Planning the tutor for lesson ${l.n}.`, { lesson: l.n });
+            await this.tutor(l.id);
         }
 
-        // 4. The week's practice: drills, a lab and a real-world task. Not fatal: the backfill loop retries it.
-        const [hasPractice] = await this.db.query(`SELECT 1 FROM course_weeks WHERE id = $1 AND practice IS NOT NULL`, [week.id]);
-        if (!hasPractice) {
-            await this.event(job.id, 'practice', `Writing week ${week.n}'s drills, lab and real-world task.`);
-            await this.practiceFor(week.id, signal).catch((err) => log.warn('practice failed (will retry)', { weekId: week.id, err: String(err).slice(0, 200) }));
-        }
-
-        // 5. Done.
+        // 4. Done. A week is open once it has a written lesson; the rest are written as learners reach them.
         await this.db.query(`UPDATE course_weeks SET status = 'ready', updated_at = now() WHERE id = $1`, [week.id]);
         await this.db.query(
             `UPDATE courses SET status = 'ready', published_at = COALESCE(published_at, now()), updated_at = now() WHERE id = $1 AND status = 'generating'`,
             [c.id],
         );
-        await this.event(job.id, 'done', `Week ${week.n} is ready.`);
+        await this.event(job.id, 'done', target ? `Lesson ${target.n} of week ${week.n} is ready.` : `Week ${week.n} is ready.`);
         await this.db.query(
             `UPDATE course_jobs SET status = 'done', finished_at = now(), error = NULL, updated_at = now() WHERE id = $1`,
             [job.id],

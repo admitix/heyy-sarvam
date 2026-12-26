@@ -12,7 +12,7 @@ track **Resolution 04: Learn a New Skill**.
 ## What a learner gets
 
 - **A course on request.** Any subject. A curriculum from beginner to advanced, written
-  one week at a time. When a learner finishes 80% of a week, the next week is written.
+  one lesson at a time: each lesson is written when a learner finishes the one before.
 - **Lessons built to stick.** Each lesson has the short version, a mental model, core
   concepts, a worked example, real-world use, common misconceptions, an exercise and a
   self-check.
@@ -43,37 +43,69 @@ Every Sarvam call is in this repository. Links point at the exact function.
 
 | Sarvam product | What it does in heyy.coach | Called from |
 | --- | --- | --- |
-| **Sarvam 105B** (`sarvam-105b`, chat completions with strict JSON Schema) | Understands the request, plans the course, writes and reviews every lesson, writes the tutor's chapter-by-chapter plan, writes weekly practice and grades it | [`llmGenerate`](api/src/services/sarvam/sarvam.ts#L141), [`llmJson`](api/src/services/sarvam/sarvam.ts#L201); pipeline steps [`intake`](api/src/modules/courses/course-ai.ts#L222), [`judgeSame`](api/src/modules/courses/course-ai.ts#L233), [`writeLesson`](api/src/modules/courses/course-ai.ts#L326), [`reviewLesson`](api/src/modules/courses/course-ai.ts#L342), [`writeTutorPlan`](api/src/modules/courses/course-tutor.ts#L408), [`writePractice`](api/src/modules/courses/course-practice.ts#L97), [`gradeTask`](api/src/modules/courses/course-practice.ts#L291) |
-| **Sarvam 105B** for Hey Coach | Checks the question is about the lesson, picks an earlier answer to reuse, writes the blackboard answer, reviews it | [`SarvamClarify.json`](api/src/modules/coach_clarify/providers/sarvam.ts#L44); [`guard`](api/src/modules/coach_clarify/coach-clarify.service.ts#L377), [`findReuse`](api/src/modules/coach_clarify/coach-clarify.service.ts#L403), [`teach`](api/src/modules/coach_clarify/coach-clarify.service.ts#L477) |
-| **Saaras v4** (`saaras:v4`, speech to text) | Hears the learner's spoken question in any of 11 languages and detects which one | [`transcribeQuestion`](api/src/modules/coach_clarify/providers/sarvam.ts#L92), [`transcribe`](api/src/services/sarvam/sarvam.ts#L327) |
-| **Bulbul** (`bulbul:v4-flash`, `bulbul:v3`, text to speech) | The tutor's voice and Hey Coach's voice, per language, made on first play and stored | [`speak`](api/src/services/sarvam/sarvam.ts#L285), [`synthesise`](api/src/modules/coach_clarify/providers/sarvam.ts#L107), narration [`clip`](api/src/modules/courses/course-narration.service.ts#L110) |
-| **Mayura / Sarvam Translate** (`sarvam-translate:v1`) | Translates each lesson once per language, the tutor's lines before they are voiced, and Hey Coach's answers | [`translate`](api/src/services/sarvam/sarvam.ts#L394), lesson [`translation`](api/src/modules/courses/courses.controller.ts#L166), Hey Coach [`inLanguageBoard`](api/src/modules/coach_clarify/coach-clarify.service.ts#L642) |
-| **Token Factory: Gemma 4** (`gemma4`) | A second, independent safety check on every course request and every lesson before it is published | [`gemmaSafety`](api/src/modules/courses/course-safety.ts#L28) |
-| **Token Factory: EmbeddingGemma 2** (`embeddinggemma-2`, `/v2/embeddings`) | Matches a request to a course that already exists, and a Hey Coach question to an earlier answer | [`embedText`](api/src/services/sarvam/sarvam.ts#L230), [`embed`](api/src/modules/courses/course-ai.ts#L352), [`SarvamClarify.embed`](api/src/modules/coach_clarify/providers/sarvam.ts#L82) |
+| **Sarvam 105B** (`sarvam-105b`, chat completions with strict JSON Schema) | Understands the request, plans the course, writes and reviews each lesson, writes the tutor's chapter-by-chapter plan, writes weekly practice and grades it, translates whole lessons (one JSON call per section) | [`llmGenerate`](api/src/services/sarvam/sarvam.ts#L187), [`llmJson`](api/src/services/sarvam/sarvam.ts#L249); pipeline steps [`intake`](api/src/modules/courses/course-ai.ts#L241), [`judgeSame`](api/src/modules/courses/course-ai.ts#L260) (fallback), [`writeLesson`](api/src/modules/courses/course-ai.ts#L376), [`reviewLesson`](api/src/modules/courses/course-ai.ts#L393), [`writeTutorPlan`](api/src/modules/courses/course-tutor.ts#L408), [`writePractice`](api/src/modules/courses/course-practice.ts#L97), [`gradeTask`](api/src/modules/courses/course-practice.ts#L293), [`translateSectionLlm`](api/src/modules/courses/course-ai.ts#L450) |
+| **Sarvam 105B** for Hey Coach | Rewrites the question when Prism is unsure or it is not in English, picks an earlier answer to reuse, writes the blackboard answer (at most 3 scenes of 25 to 60 words), reviews it | [`SarvamClarify.json`](api/src/modules/coach_clarify/providers/sarvam.ts#L48); [`guard`](api/src/modules/coach_clarify/coach-clarify.service.ts#L397), [`findReuse`](api/src/modules/coach_clarify/coach-clarify.service.ts#L460), [`teach`](api/src/modules/coach_clarify/coach-clarify.service.ts#L534) |
+| **Sarvam Prism** (`sarvam-prism`, Decisions API `/v2/systemone`) | Calibrated yes/no and choice decisions: "is this the same subject as an existing course?" and Hey Coach's answer / decline / unclear. Used at a probability of 0.6 or more, otherwise Sarvam 105B decides | [`decide`](api/src/services/sarvam/sarvam.ts#L496), [`judgeSame`](api/src/modules/courses/course-ai.ts#L260), [`prismGuard`](api/src/modules/coach_clarify/coach-clarify.service.ts#L431), [`SarvamClarify.decide`](api/src/modules/coach_clarify/providers/sarvam.ts#L96) |
+| **Saaras v4** (`saaras:v4`, speech to text) | Hears the learner's spoken question in any of 11 languages and detects which one | [`transcribeQuestion`](api/src/modules/coach_clarify/providers/sarvam.ts#L110), [`transcribe`](api/src/services/sarvam/sarvam.ts#L378) |
+| **Dictate** (`/v2/dictate`, clip) | "Speak your answer" in the practice room: up to a minute of speech (two 30-second clips) becomes clean text the learner edits before submitting | [`dictateClip`](api/src/services/sarvam/sarvam.ts#L530), [`dictate`](api/src/modules/courses/course-progress.service.ts#L236), route [`dictate`](api/src/modules/courses/courses.controller.ts#L117) |
+| **Bulbul** (`bulbul:v4-flash`, `bulbul:v3`, text to speech) | The tutor's voice and Hey Coach's voice, per language, made on first play and stored | [`speak`](api/src/services/sarvam/sarvam.ts#L334), [`synthesise`](api/src/modules/coach_clarify/providers/sarvam.ts#L126), narration [`clip`](api/src/modules/courses/course-narration.service.ts#L115) |
+| **Mayura / Sarvam Translate** (`sarvam-translate:v1`) | Puts each tutor line into the learner's language before Bulbul voices it, translates Hey Coach's answers, and stands in for any lesson section the 105B translation gets wrong | [`translate`](api/src/services/sarvam/sarvam.ts#L456), narration [`clip`](api/src/modules/courses/course-narration.service.ts#L115), Hey Coach [`inLanguageBoard`](api/src/modules/coach_clarify/coach-clarify.service.ts#L699), lesson [`translateLessonSections`](api/src/modules/courses/courses.service.ts#L560) |
+| **Document AI** (Parse, `/doc-ai/v1/job/parse`) | "Start a course from your syllabus or notes": reads an uploaded PDF or photo (up to 3 pages, never stored), then Sarvam 105B turns the text into a course request | [`parseDocument`](api/src/services/sarvam/sarvam.ts#L567), [`requestFromDocument`](api/src/modules/courses/courses.service.ts#L264), [`courseFromDocument`](api/src/modules/courses/course-ai.ts#L421), route [`requestFromDocument`](api/src/modules/courses/courses.controller.ts#L206) |
+| **Token Factory: Gemma 4** (`gemma4`) | A second, independent safety check on every course request and every lesson before it is published | [`gemmaSafety`](api/src/modules/courses/course-safety.ts#L29) |
+| **Token Factory: EmbeddingGemma 2** (`embeddinggemma-2`, `/v2/embeddings`) | Matches a request to a course that already exists, and a Hey Coach question to an earlier answer | [`embedText`](api/src/services/sarvam/sarvam.ts#L278), [`embed`](api/src/modules/courses/course-ai.ts#L403), [`SarvamClarify.embed`](api/src/modules/coach_clarify/providers/sarvam.ts#L87) |
 
-All calls go to `https://api.sarvam.ai` ([`SARVAM_BASE`](api/src/services/sarvam/sarvam.ts#L14))
+All calls go to `https://api.sarvam.ai` ([`SARVAM_BASE`](api/src/services/sarvam/sarvam.ts#L32))
 with the `api-subscription-key` header read from `SARVAM_API_KEY`.
 
 ### How a course is made
 
 ```
-request ─► Sarvam 105B intake ─► Gemma 4 safety ─► EmbeddingGemma match (reuse a course?)
-        ─► Sarvam 105B plan ─► per lesson: write ─► review ─► Gemma 4 safety ─► publish
-        ─► Sarvam 105B tutor plan (per chapter) ─► Sarvam 105B practice
+request ─► Sarvam 105B intake ─► Gemma 4 safety ─► EmbeddingGemma match ─► Prism "same subject?" (reuse a course?)
+        ─► Sarvam 105B outline + week 1 plan ─► lesson 1: write ─► review ─► Gemma 4 safety ─► publish
+        ─► Sarvam 105B tutor plan for that lesson
+learner finishes lesson N ─► lesson N+1 is written the same way (one job, one lesson)
+learner opens a week's practice ─► Sarvam 105B practice for that week
+syllabus upload ─► Document AI parse ─► Sarvam 105B topic ─► the request path above
 learner plays a line ─► Sarvam Translate ─► Bulbul ─► stored and reused
-"Hey Coach" ─► Saaras ─► Sarvam 105B guard ─► EmbeddingGemma reuse ─► 105B answer + review
+"Hey Coach" ─► Saaras ─► Prism guard (105B when unsure) ─► EmbeddingGemma reuse ─► 105B answer + review
            ─► Sarvam Translate ─► Bulbul ─► blackboard
 ```
 
 ### Credits are spent only when a learner needs something
 
-- Nothing is voiced in advance. A tutor line is translated and voiced the first time any
-  learner plays it, then stored and reused (keyed by language and text).
+- Nothing is voiced in advance. A tutor line is translated and voiced the first time a
+  signed-in learner plays it, then stored and reused (keyed by language and text). The
+  player fetches at most the next two lines ahead.
+- Lessons are written on demand: a new course gets its outline and lesson 1; each later
+  lesson is written when a signed-in learner finishes the one before. A week's practice is
+  written when an account first opens it.
 - A lesson is translated once per language, then served from the database.
 - A course is shared. The second learner who asks for the same subject gets the finished
-  course at once (EmbeddingGemma match plus a Sarvam 105B check).
+  course at once (EmbeddingGemma match plus a Sarvam Prism check).
 - Hey Coach reuses an earlier answer when it fully answers the new question.
-- Daily caps per learner and a global daily spend counter.
+
+### Credit safeguards
+
+Every Sarvam call goes through one rupee ledger ([`SarvamLedger`](api/src/services/sarvam/budget.ts#L181)) before it is sent
+([`post`](api/src/services/sarvam/sarvam.ts#L69)). Costs are Sarvam's list prices plus 18% GST ([`PRICES`](api/src/services/sarvam/budget.ts#L30)), recorded
+per IST day and feature in `sarvam_spend`, which the API and the worker share.
+
+- **Daily cap.** `SARVAM_DAILY_CAP_INR` (default ₹60). At the cap every new call is refused
+  with HTTP 503 and a plain message until midnight IST ([`refusal`](api/src/services/sarvam/budget.ts#L101)). Warnings are logged once a
+  day at 50% and 80% of the cap (`sarvam spend 50% of daily cap`, `sarvam spend 80% of daily cap`).
+- **Feature shares.** Each feature has its own share of the cap (`SARVAM_SHARE_<FEATURE>_INR`):
+  voice ₹20, coach ₹15, courses ₹12, translation ₹5, practice ₹3, extras (Prism, Dictate,
+  Document AI) ₹5. Calls priced by length (speech, translation) are checked against their
+  estimated cost first.
+- **Pause switch.** `SARVAM_PAUSED=true` refuses every Sarvam call at once.
+- **Per-person limits** ([`DEFAULT_LIMITS`](api/src/modules/access/usage-limits.ts#L17)), counted in Postgres and answered with 429:
+  1 new course per account per day and 3 course requests per hour; 3 new Hey Coach answers
+  per day (reuses are free) and 10 questions per hour; 2 lesson translations per day; 60 new
+  tutor voice lines per day (signed-out visitors hear stored lines, or the browser's voice);
+  10 practice reviews per day; 3 spoken answers per day; 1 course from a document per day
+  (3 site-wide).
+- **When the budget is out**, everything already made keeps working: stored lessons,
+  translations, voice lines and Hey Coach answers. Lessons waiting to be written stay queued.
 
 ## Architecture
 
@@ -82,8 +114,8 @@ browser ──► web (Next.js 16, React 19)          same origin: /api/v1/* is 
               │   lesson pages render on the server (crawlable, ?lang= per language)
               │   wake word on device (ONNX Runtime Web), mic audio only after "Hey Coach"
               ▼
-            api (NestJS 11) ──► Sarvam AI (105B, Saaras, Bulbul, Translate, Token Factory)
-              │   course worker: plan → write → review → safety → tutor plan → practice
+            api (NestJS 11) ──► Sarvam AI (105B, Prism, Saaras, Dictate, Bulbul, Translate, Document AI, Token Factory)
+              │   course worker, one lesson per job: plan → write → review → safety → tutor plan
               ▼
             PostgreSQL 16 + pgvector (halfvec(768) embeddings)
 ```

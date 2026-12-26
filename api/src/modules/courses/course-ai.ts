@@ -1,4 +1,17 @@
-import { CHAT_MODEL, EMBED_DIMS as SARVAM_EMBED_DIMS, EMBED_MODEL, effortOf, embedText, llmGenerate, llmJson } from '../../services/sarvam/sarvam';
+import {
+    CHAT_MODEL,
+    EMBED_DIMS as SARVAM_EMBED_DIMS,
+    EMBED_MODEL,
+    decide,
+    effortOf,
+    embedText,
+    llmGenerate,
+    llmJson,
+    prismUsd,
+    topOf,
+} from '../../services/sarvam/sarvam';
+import { BudgetError, type Feature } from '../../services/sarvam/budget';
+import { createContextLogger } from 'src/logger/winston.logger';
 import { callUsd, type CallCost } from '../coach_clarify/pricing';
 import { prompts } from '../../prompts';
 import type { Prompt } from '../../prompts/types';
@@ -13,7 +26,9 @@ import { LESSON_HEADINGS, LESSON_KINDS, type LessonKind } from './course-page';
  *   planner         medium (the course outline is the one place quality compounds)
  *   writer          low (every lesson; COURSES_WRITER_EFFORT)
  *   reviewer        low (pass / revise / unsafe per lesson)
- * Request matching uses EmbeddingGemma 2 ('embeddinggemma-2') on Sarvam Token Factory. Models are env-overridable.
+ * Request matching uses EmbeddingGemma 2 ('embeddinggemma-2') on Sarvam Token Factory, and the "same subject?"
+ * decision Sarvam Prism ('sarvam-prism', Decisions API) with the Sarvam 105B judge as its fallback. Models are
+ * env-overridable. Every call is billed to the 'courses' feature unless it says otherwise.
  */
 export function courseModels(env: NodeJS.ProcessEnv = process.env) {
     return {
@@ -189,9 +204,11 @@ async function call<T>(
         effort: string;
         maxTokens: number;
         signal?: AbortSignal;
+        feature?: Feature;
     },
 ): Promise<AiCall<T>> {
     const opts = {
+        feature: o.feature ?? ('courses' as Feature),
         model,
         system: o.prompt.system,
         user: o.prompt.user,
@@ -206,12 +223,14 @@ async function call<T>(
     try {
         r = await llmJson<T>(opts);
     } catch (err: any) {
+        if (err instanceof BudgetError) throw err;
         // An empty or non-JSON answer (finish STOP) is usually a one-off: ask once more before failing the step.
         if (o.signal?.aborted || !/empty answer|not JSON/.test(String(err?.message)))
             throw new Error(`${role}: ${err?.message ?? err}`);
         try {
             r = await llmJson<T>(opts);
         } catch (again: any) {
+            if (again instanceof BudgetError) throw again;
             throw new Error(`${role}: ${again?.message ?? again}`);
         }
     }
@@ -229,12 +248,43 @@ export function intake(topic: string, signal?: AbortSignal) {
     });
 }
 
-/** Is the candidate course the same subject as the request? Level never matters: every course runs beginner to advanced. */
-export function judgeSame(
+/** Sarvam Prism's answer is used when its top probability reaches this (COURSES_PRISM_THRESHOLD). */
+export const PRISM_THRESHOLD = () => Number(process.env.COURSES_PRISM_THRESHOLD || 0.6);
+const log = createContextLogger('CourseAi');
+
+/**
+ * Is the candidate course the same subject as the request? Level never matters: every course runs beginner to
+ * advanced. Sarvam Prism decides (a yes/no with a calibrated probability); below the threshold, or when Prism
+ * fails, the Sarvam 105B judge decides.
+ */
+export async function judgeSame(
     req: { title: string; summary: string },
     cand: { title: string; summary: string },
     signal?: AbortSignal,
-) {
+): Promise<AiCall<{ same: boolean }> & { by: 'prism' | 'sarvam-105b' }> {
+    try {
+        const q = prompts.course.judgeDecision;
+        const r = await decide(
+            { request: `${req.title}: ${req.summary}`, candidate: `${cand.title}: ${cand.summary}` },
+            { same: { type: 'noul', instructions: q.instructions, criteria: q.criteria } },
+            'courses',
+            signal,
+        );
+        const top = topOf(r.answers.same);
+        const threshold = PRISM_THRESHOLD();
+        log.info('prism judge', { candidate: cand.title.slice(0, 80), option: top.option, p: Number(top.p.toFixed(3)), threshold });
+        const cost: CallCost = { role: 'judge-prism', model: r.model, input: r.tokens, output: 0 };
+        if (top.p >= threshold) return { data: { same: top.option === 'true' }, cost, usd: prismUsd(r.tokens), by: 'prism' };
+        const j = await judgeLlm(req, cand, signal);
+        return { ...j, usd: j.usd + prismUsd(r.tokens), by: 'sarvam-105b' };
+    } catch (err) {
+        if (err instanceof BudgetError) throw err;
+        log.warn('prism judge failed, asking sarvam-105b', { err: String((err as Error)?.message ?? err).slice(0, 200) });
+        return { ...(await judgeLlm(req, cand, signal)), by: 'sarvam-105b' };
+    }
+}
+
+function judgeLlm(req: { title: string; summary: string }, cand: { title: string; summary: string }, signal?: AbortSignal) {
     return call<{ same: boolean }>('judge', courseModels().intake, {
         prompt: prompts.course.judge(req, cand),
         schema: JUDGE_SCHEMA,
@@ -327,6 +377,7 @@ export async function writeLesson(x: LessonCtx, signal?: AbortSignal): Promise<A
     const model = courseModels().writer;
     const prompt = prompts.course.writeLesson(x);
     const r = await llmGenerate({
+        feature: 'courses',
         model,
         system: prompt.system,
         user: prompt.user,
@@ -354,9 +405,88 @@ export async function embed(
     signal?: AbortSignal,
 ): Promise<{ vector: number[]; cost: CallCost; usd: number }> {
     const model = courseModels().embed;
-    const r = await embedText(text, signal);
+    const r = await embedText(text, 'courses', signal);
     const cost: CallCost = { role: 'embed', model, input: r.tokens, output: 0 };
     return { vector: r.vector, cost, usd: callUsd(cost) ?? 0 };
+}
+
+const FROM_DOCUMENT_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['topic', 'summary'],
+    properties: { topic: str, summary: str },
+};
+
+/** A course request ({ topic, summary }) from a parsed syllabus or notes (Sarvam 105B, billed to 'extras'). */
+export function courseFromDocument(text: string, signal?: AbortSignal) {
+    return call<{ topic: string; summary: string }>('from-document', courseModels().intake, {
+        prompt: prompts.course.fromDocument(text.slice(0, 12_000)),
+        schema: FROM_DOCUMENT_SCHEMA,
+        effort: 'low',
+        maxTokens: 2000,
+        signal,
+        feature: 'extras',
+    });
+}
+
+/** Code fences in Markdown become placeholders a translator must keep: ⟦CODE 1⟧, ⟦CODE 2⟧, ... */
+export function fenceOut(md: string): { text: string; fences: string[] } {
+    const fences: string[] = [];
+    const text = md.replace(/```[\s\S]*?```/g, (m) => {
+        fences.push(m);
+        return `⟦CODE ${fences.length}⟧`;
+    });
+    return { text, fences };
+}
+export function fenceIn(text: string, fences: string[]): string {
+    return text.replace(/⟦CODE (\d+)⟧/g, (m, n) => fences[Number(n) - 1] ?? m);
+}
+
+/**
+ * One lesson section in another language with Sarvam 105B (JSON in, JSON out, same shape), billed to
+ * 'translation'. Code fences never reach the model; a section that comes back with a missing placeholder, a wrong
+ * number of quiz or myth items, or no text is an error (the caller falls back to Sarvam Translate).
+ */
+export async function translateSectionLlm(
+    section: Pick<LessonSection, 'title' | 'md' | 'quiz' | 'myths'>,
+    language: string,
+    signal?: AbortSignal,
+): Promise<{ section: Pick<LessonSection, 'title' | 'md' | 'quiz' | 'myths'>; usd: number; chars: number }> {
+    const model = courseModels().writer;
+    const { text: md, fences } = fenceOut(section.md ?? '');
+    const input = JSON.stringify({ title: section.title, md, quiz: section.quiz ?? [], myths: section.myths ?? [] });
+    const prompt = prompts.course.translateSection(language, input);
+    const r = await llmJson<any>({
+        feature: 'translation',
+        model,
+        system: prompt.system,
+        user: prompt.user,
+        json: true,
+        effort: 'low',
+        maxTokens: Math.max(4096, Math.ceil(input.length * 1.5)),
+        attemptMs: 180_000,
+        attempts: 2,
+        signal,
+    });
+    const d = r.data ?? {};
+    const quiz = Array.isArray(d.quiz) ? d.quiz : [];
+    const myths = Array.isArray(d.myths) ? d.myths : [];
+    const outMd = String(d.md ?? '');
+    if (typeof d.title !== 'string' || !d.title.trim()) throw new Error('translation has no title');
+    if (md.trim() && !outMd.trim()) throw new Error('translation has no text');
+    if (quiz.length !== (section.quiz ?? []).length || myths.length !== (section.myths ?? []).length) throw new Error('translation changed the items');
+    for (let i = 1; i <= fences.length; i++) if (!outMd.includes(`⟦CODE ${i}⟧`)) throw new Error('translation lost a code block');
+    const cost: CallCost = { role: 'translate', model: r.model, input: r.usage.input, output: r.usage.output, cached: r.usage.cached };
+    return {
+        section: {
+            title: d.title.trim(),
+            md: fenceIn(outMd, fences),
+            quiz: quiz.map((q: any) => ({ q: String(q?.q ?? ''), a: String(q?.a ?? '') })),
+            myths: myths.map((m: any) => ({ myth: String(m?.myth ?? ''), reality: String(m?.reality ?? '') })),
+        },
+        usd: callUsd(cost) ?? 0,
+        chars: input.length,
+    };
 }
 
 /** The lesson must have every kind once, in order, with content where content is required. */

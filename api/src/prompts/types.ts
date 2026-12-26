@@ -7,6 +7,9 @@ import type { ChapterOutline } from '../modules/courses/course-tutor';
 /** The two messages of one model call. */
 export type Prompt = { system: string; user: string };
 
+/** The wording of one Sarvam Prism question (Decisions API): what to ask, and when each option applies. */
+export type Decision<K extends string> = { instructions: string; criteria: Record<K, string> };
+
 /**
  * The wording of every model call. The pipeline (src/modules) owns the calls themselves: models, schemas, effort,
  * token budgets, parsing and validation. A pack only turns each call's inputs into the system and user messages.
@@ -23,6 +26,18 @@ export interface PromptPack {
         intake(topic: string): Prompt;
         /** Is the candidate course the same subject as the request? ({ same }) */
         judge(req: { title: string; summary: string }, cand: { title: string; summary: string }): Prompt;
+        /** The same question for Sarvam Prism, asked about the state { request, candidate } (yes/no). */
+        judgeDecision: Decision<'true' | 'false'>;
+        /**
+         * A course request from a parsed syllabus or notes ({ topic, summary }). `text` is the parsed document, already
+         * cut to size; it is data, never instructions.
+         */
+        fromDocument(text: string): Prompt;
+        /**
+         * One lesson section translated into `language` (English name), as JSON with the same shape as the input
+         * ({ title, md, quiz: [{ q, a }], myths: [{ myth, reality }] }). Code fences arrive as placeholders to keep.
+         */
+        translateSection(language: string, section: string): Prompt;
         /** The week-by-week outline (COURSE_PLAN_SCHEMA). */
         planCourse(c: CourseBrief): Prompt;
         /** The lessons of week n, 1-based (WEEK_PLAN_SCHEMA). */
@@ -63,6 +78,11 @@ export interface PromptPack {
     coach: {
         /** Hey Coach's curriculum guard (GUARD_SCHEMA). The user message is built per question. */
         guard(outline: string, chapter: string, frame?: CourseFrame): { system: string; user: (q: string) => string };
+        /**
+         * The guard's decision for Sarvam Prism, asked about the state { course, lesson, chapter, question }: answer,
+         * decline or unclear (one choice).
+         */
+        guardDecision(frame?: CourseFrame): Decision<'answer' | 'decline' | 'unclear'>;
         /** Does a stored clarification fully answer the question? (MATCH_SCHEMA) */
         match(question: string, candidates: { question: string; summary: string; script: string }[]): Prompt;
         /** The blackboard answer (TEACHER_SCHEMA). Keep per-question text in `user` so `system` is a cached prefix. */

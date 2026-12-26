@@ -101,6 +101,7 @@ export async function writePractice(
     const model = PRACTICE_MODEL();
     const prompt = prompts.practice.write(o);
     const r = await llmJson<any>({
+        feature: 'practice',
         model,
         system: prompt.system,
         user: prompt.user,
@@ -254,6 +255,7 @@ const PASS = 60;
 async function review(prompt: Prompt, signal?: AbortSignal) {
     const model = GRADER_MODEL();
     const r = await llmJson<any>({
+        feature: 'practice',
         model,
         system: prompt.system,
         user: prompt.user,

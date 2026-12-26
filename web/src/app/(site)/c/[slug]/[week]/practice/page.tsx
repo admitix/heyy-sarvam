@@ -34,7 +34,7 @@ export default async function PracticePage({ params }: Props) {
         <header className="mb-8 mt-5">
           <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-ember)]">Week {n} practice</p>
           <h1 className="lv2-t-display-sm text-[var(--lv2-ink)]">{w.title}</h1>
-          <p className="mt-2 max-w-2xl text-[17px] text-[var(--lv2-ink-2)]">Answer the drills, do the lab and solve the real-world task. Each one moves your week forward. At 80%, we write the next week.</p>
+          <p className="mt-2 max-w-2xl text-[17px] text-[var(--lv2-ink-2)]">Answer the drills, do the lab and solve the real-world task. Each one moves your week forward.</p>
         </header>
         <PracticeRoom slug={slug} week={n} />
       </main>

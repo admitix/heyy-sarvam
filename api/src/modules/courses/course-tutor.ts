@@ -423,6 +423,7 @@ export async function writeTutorPlan(
     const user = prompts.tutor.user({ course: o.course, title: o.title, objectives: o.objectives, page, outline });
     const ask = async (messages: { role: 'user' | 'assistant'; content: string }[]) => {
         const r = await llmGenerate({
+            feature: 'courses',
             model,
             system: prompts.tutor.system,
             messages,

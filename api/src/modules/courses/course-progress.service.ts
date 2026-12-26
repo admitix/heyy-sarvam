@@ -2,10 +2,10 @@ import { Inject, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
-import { CourseSpendService } from './course-spend.service';
 import { ACCESS_POLICY, type AccessPolicy, type LessonLock } from '../access/access-policy';
+import { UsageLimits } from '../access/usage-limits';
+import { dictateClip } from '../../services/sarvam/sarvam';
 import {
-    NEXT_WEEK_AT,
     type Practice,
     drillsDone,
     gradeShort,
@@ -17,23 +17,23 @@ import {
 
 const log = createContextLogger('CourseProgress');
 
-/** AI reviews (short answers, labs, tasks) one account may ask for per IST day. */
-const DAILY_REVIEWS = Number(process.env.COURSES_DAILY_REVIEWS || 60);
-
 export type NextWeek = { week: number; status: 'ready' | 'started' | 'writing' | 'locked' | 'pro' | 'last' } | null;
-export type Gate = { ok: true; course: any; week: any } | { ok: false; status: 401 | 402 | 404; message: string };
+export type Gate = { ok: true; course: any; week: any } | { ok: false; status: 401 | 402 | 404 | 429; message: string };
+/** The lesson after the one just finished, and whether it is ready, being written, or now queued. */
+export type NextLesson = { week: number; n: number; slug: string | null; status: 'ready' | 'writing' | 'queued' | 'pro' | 'signin' | 'last' };
 
 /**
- * What a learner finished in a course, the week's practice (drills, lab, real-world task) and its AI reviews, and the
- * 80% trigger: when a learner reaches 80% of a week, the next week is queued for the worker (once; everyone after
- * that gets it ready-made).
+ * What a learner finished in a course, the week's practice (drills, lab, real-world task) and its AI reviews (10 per
+ * account per day, UsageLimits 'grade'). Lessons are written on demand: when a signed-in learner finishes lesson N,
+ * lesson N+1 is queued for the worker (once; everyone after that gets it ready-made). A week's practice is queued
+ * the first time an account opens it.
  */
 @Injectable()
 export class CourseProgressService {
     constructor(
         @InjectDataSource() private readonly db: DataSource,
-        private readonly spend: CourseSpendService,
         @Inject(ACCESS_POLICY) private readonly access: AccessPolicy,
+        private readonly limits: UsageLimits,
     ) {}
 
     private async gate(userId: string, slug: string, weekN: number): Promise<Gate> {
@@ -68,34 +68,65 @@ export class CourseProgressService {
         return { items, done, percent: weekPercent(items, done) };
     }
 
-    /** At 80%: queue the next week (the unique index makes a second queue a no-op). */
-    private async nextWeek(userId: string, course: { id: string; weeks_planned: number }, weekN: number, percent: number): Promise<NextWeek> {
+    /** The next week's state. Nothing is queued here: lessons are queued one at a time by lessonDone(). */
+    private async nextWeek(course: { id: string; weeks_planned: number }, weekN: number): Promise<NextWeek> {
         const n = weekN + 1;
         if (n > course.weeks_planned) return { week: weekN, status: 'last' };
         const [w] = await this.db.query(`SELECT status FROM course_weeks WHERE course_id = $1 AND n = $2`, [course.id, n]);
         if (!w) return null;
         if (w.status === 'ready') return { week: n, status: 'ready' };
         const [job] = await this.db.query(`SELECT 1 FROM course_jobs WHERE course_id = $1 AND week_n = $2 AND status IN ('queued','running')`, [course.id, n]);
-        if (job) return { week: n, status: 'writing' };
-        if (percent < NEXT_WEEK_AT) return { week: n, status: 'locked' };
-        // The next week is Pro: only a Pro learner's progress queues it.
-        if (this.access.needsPro(n) && !(await this.access.isPro(userId))) return { week: n, status: 'pro' };
-        try {
-            await this.db.query(
-                `INSERT INTO course_jobs (course_id, week_n, events) VALUES ($1, $2, $3)`,
-                [course.id, n, JSON.stringify([{ at: new Date().toISOString(), stage: 'queued', text: `A learner reached ${NEXT_WEEK_AT}% of week ${weekN}. Week ${n} is in the queue.` }])],
-            );
-            log.info('next week queued', { courseId: course.id, week: n, userId });
-            return { week: n, status: 'started' };
-        } catch (err: any) {
-            if (String(err?.code) === '23505') return { week: n, status: 'writing' };
-            throw err;
-        }
+        return { week: n, status: job ? 'writing' : 'locked' };
     }
 
     private async after(userId: string, course: any, weekN: number) {
         const s = await this.weekState(userId, course.id, weekN);
-        return { percent: s.percent, done: [...s.done], items: s.items, next: await this.nextWeek(userId, course, weekN, s.percent) };
+        return { percent: s.percent, done: [...s.done], items: s.items, next: await this.nextWeek(course, weekN) };
+    }
+
+    /**
+     * The lesson after (week, n): the next in the week, else lesson 1 of the next week. When it is not written and
+     * nothing is writing it, queues a job for that one lesson (the unique index makes a second queue a no-op). Only a
+     * signed-in learner's progress queues a lesson, and a Pro week only for a Pro learner.
+     */
+    async queueNext(userId: string, account: boolean, course: { id: string; weeks_planned: number }, week: number, n: number): Promise<NextLesson> {
+        const [same] = await this.db.query(
+            `SELECT l.n, l.slug, l.status FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id WHERE w.course_id = $1 AND w.n = $2 AND l.n = $3`,
+            [course.id, week, n + 1],
+        );
+        let target: { week: number; n: number; slug: string | null; status: string | null };
+        if (same) target = { week, n: n + 1, slug: same.slug, status: same.status };
+        else if (week + 1 > course.weeks_planned) return { week, n, slug: null, status: 'last' };
+        else {
+            const [first] = await this.db.query(
+                `SELECT l.slug, l.status FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id WHERE w.course_id = $1 AND w.n = $2 AND l.n = 1`,
+                [course.id, week + 1],
+            );
+            target = { week: week + 1, n: 1, slug: first?.slug ?? null, status: first?.status ?? null };
+        }
+        const view = (status: NextLesson['status']): NextLesson => ({ week: target.week, n: target.n, slug: target.slug, status });
+        if (target.status === 'ready') return view('ready');
+        const [job] = await this.db.query(
+            `SELECT 1 FROM course_jobs WHERE course_id = $1 AND week_n = $2 AND COALESCE(lesson_n, 1) = $3 AND status IN ('queued','running')`,
+            [course.id, target.week, target.n],
+        );
+        if (job || target.status === 'writing') return view('writing');
+        // With accounts, only a signed-in learner's progress queues a lesson; without accounts, any learner's does.
+        if (!account && this.access.accounts) return view('signin');
+        if (this.access.needsPro(target.week) && !(await this.access.isPro(userId))) return view('pro');
+        try {
+            await this.db.query(`INSERT INTO course_jobs (course_id, week_n, lesson_n, events) VALUES ($1, $2, $3, $4)`, [
+                course.id,
+                target.week,
+                target.n,
+                JSON.stringify([{ at: new Date().toISOString(), stage: 'queued', text: `A learner finished the lesson before. Lesson ${target.n} of week ${target.week} is in the queue.` }]),
+            ]);
+            log.info('next lesson queued', { courseId: course.id, week: target.week, lesson: target.n, userId });
+            return view('queued');
+        } catch (err: any) {
+            if (String(err?.code) === '23505') return view('writing');
+            throw err;
+        }
     }
 
     /* ── Lessons ─────────────────────────────────────────────────────── */
@@ -112,7 +143,9 @@ export class CourseProgressService {
         const locked = this.access.lessonLock(l, { account, pro });
         if (locked) return { error: locked };
         await this.mark(userId, l.course_id, l.week, `lesson:${lessonId}`);
-        return this.after(userId, { id: l.course_id, weeks_planned: l.weeks_planned }, l.week);
+        const course = { id: l.course_id, weeks_planned: l.weeks_planned };
+        const nextLesson = await this.queueNext(userId, account, course, l.week, l.n);
+        return { ...(await this.after(userId, course, l.week)), nextLesson };
     }
 
     /** Every week's percentage for one learner (course page). */
@@ -139,6 +172,8 @@ export class CourseProgressService {
         const g = await this.gate(userId, slug, weekN);
         if (!g.ok) return g;
         const p: Practice | null = g.week.practice;
+        // Practice is written the first time an account opens it (the worker picks the week up from here).
+        if (!p) await this.db.query(`UPDATE course_weeks SET practice_wanted_at = now() WHERE id = $1 AND practice_wanted_at IS NULL`, [g.week.id]);
         const subs = await this.db.query(
             `SELECT DISTINCT ON (kind, item) kind, item, answer, score, passed, feedback, created_at FROM course_submissions
              WHERE coach_user_id = $1 AND week_id = $2 ORDER BY kind, item, created_at DESC`,
@@ -148,13 +183,15 @@ export class CourseProgressService {
         return { ok: true as const, course: { slug: g.course.slug, title: g.course.title }, week: { n: g.week.n, title: g.week.title }, practice: p ? publicPractice(p) : null, submissions: subs, progress: state };
     }
 
-    private async reviewsLeft(userId: string): Promise<boolean> {
-        const [{ n }] = await this.db.query(
-            `SELECT count(*)::int AS n FROM course_submissions WHERE coach_user_id = $1 AND cost_usd > 0
-             AND created_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')`,
-            [userId],
-        );
-        return n < DAILY_REVIEWS;
+    /** One AI review, counted against the account's daily limit (429 when it is used up), given back if it fails. */
+    private async graded<T>(userId: string, run: () => Promise<T>): Promise<T> {
+        const id = await this.limits.take('grade', userId);
+        try {
+            return await run();
+        } catch (err) {
+            await this.limits.release(id);
+            throw err;
+        }
     }
 
     private async save(userId: string, weekId: string, kind: string, item: string, answer: string, score: number, passed: boolean, feedback: unknown, usd: number) {
@@ -162,7 +199,6 @@ export class CourseProgressService {
             `INSERT INTO course_submissions (coach_user_id, week_id, kind, item, answer, score, passed, feedback, cost_usd) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
             [userId, weekId, kind, item, answer.slice(0, 20000), score, passed, JSON.stringify(feedback), usd],
         );
-        if (usd > 0) await this.spend.add(usd);
     }
 
     async answerDrill(userId: string, slug: string, weekN: number, drillId: string, answer: string) {
@@ -178,8 +214,7 @@ export class CourseProgressService {
             result = { correct, explain: d.explain, answer: d.answer };
             await this.save(userId, g.week.id, 'drill', d.id, String(pick), correct ? 100 : 0, correct, result, 0);
         } else {
-            if (!(await this.reviewsLeft(userId))) return { ok: false as const, status: 429 as const, message: 'That is a lot of reviews for one day. Try again tomorrow.' };
-            const { review, usd } = await gradeShort(d, answer);
+            const { review, usd } = await this.graded(userId, () => gradeShort(d, answer));
             result = { correct: review.passed, explain: d.explain, review: { ...review, model_answer: d.model_answer } };
             await this.save(userId, g.week.id, 'drill', d.id, answer, review.score, review.passed, result, usd);
         }
@@ -193,13 +228,43 @@ export class CourseProgressService {
         return { ok: true as const, result, progress: await this.after(userId, g.course, weekN) };
     }
 
+    /**
+     * A spoken answer to the lab or the real-world task as text the learner edits before submitting (Dictate, billed to
+     * 'extras'). Up to two clips of at most 30 seconds each (the browser splits a minute's recording). Three per account
+     * per day (UsageLimits 'dictate'), given back if Dictate fails. The audio is not kept.
+     */
+    async dictate(userId: string, slug: string, weekN: number, kind: 'lab' | 'residency', clips: { buffer: Buffer; mimetype: string }[], lang?: string) {
+        const g = await this.gate(userId, slug, weekN);
+        if (!g.ok) return g;
+        const p: Practice | null = g.week.practice;
+        if (!p) return { ok: false as const, status: 404 as const, message: 'This week has no practice yet.' };
+        const task = kind === 'lab' ? p.lab : p.residency;
+        const context = `A learner's spoken answer to the ${kind === 'lab' ? 'lab' : 'real-world task'} "${task.title}" in week ${weekN} of the course "${g.course.title}".`;
+        const used = await this.limits.take('dictate', userId);
+        try {
+            const parts = [];
+            for (const c of clips) parts.push(await dictateClip(c.buffer, { mimeType: c.mimetype, language: lang, context, feature: 'extras' }));
+            const text = parts.map((x) => x.text).filter(Boolean).join(' ').trim();
+            log.info('practice answer dictated', {
+                week: weekN,
+                kind,
+                clips: parts.length,
+                seconds: Math.round(parts.reduce((n, x) => n + x.seconds, 0)),
+                degraded: parts.some((x) => x.degraded),
+            });
+            return { ok: true as const, text, language: parts.find((x) => x.language)?.language ?? null };
+        } catch (err) {
+            await this.limits.release(used);
+            throw err;
+        }
+    }
+
     async submitTask(userId: string, slug: string, weekN: number, kind: 'lab' | 'residency', answer: string) {
         const g = await this.gate(userId, slug, weekN);
         if (!g.ok) return g;
         const p: Practice | null = g.week.practice;
         if (!p) return { ok: false as const, status: 404 as const, message: 'This week has no practice yet.' };
-        if (!(await this.reviewsLeft(userId))) return { ok: false as const, status: 429 as const, message: 'That is a lot of reviews for one day. Try again tomorrow.' };
-        const { review, usd } = await gradeTask(kind, kind === 'lab' ? p.lab : p.residency, answer);
+        const { review, usd } = await this.graded(userId, () => gradeTask(kind, kind === 'lab' ? p.lab : p.residency, answer));
         await this.save(userId, g.week.id, kind, kind, answer, review.score, review.passed, review, usd);
         if (review.passed) await this.mark(userId, g.course.id, weekN, `w${weekN}:${kind}`, review.score);
         return { ok: true as const, review, progress: await this.after(userId, g.course, weekN) };

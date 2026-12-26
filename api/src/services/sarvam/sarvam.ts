@@ -5,11 +5,29 @@
  *   - EmbeddingGemma 2 (Token Factory, POST /v2/embeddings): matching a request or a question to existing ones.
  *   - Saaras v4 (POST /speech-to-text): the learner's spoken question, in any of the supported Indian languages.
  *   - Bulbul (POST /text-to-speech): the tutor's and Hey Coach's voice. Clips are made on demand, never in advance.
- *   - Sarvam Translate (POST /translate): lessons and answers in the learner's language.
+ *   - Sarvam Translate (POST /translate): tutor lines before Bulbul, and Hey Coach answers.
+ *   - Sarvam Prism (Decisions API, POST /v2/systemone): calibrated yes/no decisions (same course? answer or decline?).
+ *   - Dictate (POST /v2/dictate): a spoken practice answer as clean text.
+ *   - Document AI Parse (POST /doc-ai/v1/job/parse): a syllabus or notes as text, to start a course from.
+ *
+ * Every call names the feature it is for and goes through the rupee ledger (budget.ts): it is refused before it is
+ * sent when the day's cap or the feature's share is used up, and its cost is recorded after it succeeds.
  *
  * The key is read from SARVAM_API_KEY (never logged). Requests retry on network errors, 429 and 5xx with backoff;
  * 402 (no credits) and other 4xx fail at once.
  */
+import {
+    type Feature,
+    chatInr,
+    dictateInr,
+    embedInr,
+    ledger,
+    parseInr,
+    prismInr,
+    sttInr,
+    translateInr,
+    ttsInr,
+} from './budget';
 
 export const SARVAM_BASE = 'https://api.sarvam.ai';
 
@@ -31,10 +49,36 @@ function key(): string {
     return k;
 }
 
-type PostOpts = { signal?: AbortSignal; attemptMs?: number; attempts?: number; what: string };
+type PostOpts = {
+    signal?: AbortSignal;
+    attemptMs?: number;
+    attempts?: number;
+    what: string;
+    /** The ledger feature this call is billed to. */
+    feature: Feature;
+    /** ₹ the call is expected to cost; checked against the budget before it is sent (0 for token-priced calls). */
+    estimateInr?: number;
+    /** ₹ the call cost, from its answer (defaults to the estimate). */
+    cost?: (answer: any) => number;
+};
 
-/** POST JSON or multipart with retries on network errors, 429 and 5xx (exponential backoff, honours Retry-After). */
+/**
+ * POST JSON or multipart with retries on network errors, 429 and 5xx (exponential backoff, honours Retry-After).
+ * The ledger is asked first (BudgetError when the budget is used up) and told the cost after a success.
+ */
 async function post(path: string, body: unknown, o: PostOpts): Promise<any> {
+    await ledger.ensure(o.feature, o.estimateInr ?? 0);
+    const j = await send('POST', path, body, o);
+    const inr = o.cost ? o.cost(j) : (o.estimateInr ?? 0);
+    // The call already succeeded: a ledger write that fails must not lose its answer.
+    await ledger.record(o.feature, Number.isFinite(inr) ? inr : 0).catch(() => undefined);
+    return j;
+}
+
+/** A GET that costs nothing (job status and results). */
+const getJson = (path: string, o: Pick<PostOpts, 'signal' | 'attemptMs' | 'attempts' | 'what'>) => send('GET', path, undefined, o);
+
+async function send(method: 'GET' | 'POST', path: string, body: unknown, o: Pick<PostOpts, 'signal' | 'attemptMs' | 'attempts' | 'what'>): Promise<any> {
     const attempts = Math.max(1, Math.min(6, o.attempts ?? 3));
     const attemptMs = o.attemptMs ?? 60_000;
     const multipart = typeof FormData !== 'undefined' && body instanceof FormData;
@@ -44,9 +88,9 @@ async function post(path: string, body: unknown, o: PostOpts): Promise<any> {
         let res: Response | null = null;
         try {
             res = await fetch(`${SARVAM_BASE}${path}`, {
-                method: 'POST',
-                headers: { 'api-subscription-key': key(), ...(multipart ? {} : { 'Content-Type': 'application/json' }) },
-                body: multipart ? (body as FormData) : JSON.stringify(body),
+                method,
+                headers: { 'api-subscription-key': key(), ...(multipart || method === 'GET' ? {} : { 'Content-Type': 'application/json' }) },
+                body: method === 'GET' ? undefined : multipart ? (body as FormData) : JSON.stringify(body),
                 signal: o.signal
                     ? AbortSignal.any([o.signal, AbortSignal.timeout(attemptMs)])
                     : AbortSignal.timeout(attemptMs),
@@ -98,6 +142,8 @@ export function effortOf(effort?: string): Effort | undefined {
 }
 
 export type GenerateOpts = {
+    /** The ledger feature this call is billed to. */
+    feature: Feature;
     model?: string;
     system?: string;
     /** Either one user turn, or a conversation. */
@@ -163,6 +209,8 @@ export async function llmGenerate(
         attemptMs: o.attemptMs,
         attempts: o.attempts,
         what: `Sarvam ${model}`,
+        feature: o.feature,
+        cost: (a) => chatInr(model, usageOf(a)),
     });
     const choice = j?.choices?.[0];
     const finishReason = String(choice?.finish_reason ?? '');
@@ -227,16 +275,17 @@ export const EMBED_MODEL = () => process.env.SARVAM_EMBED_MODEL || 'embeddinggem
 export const EMBED_DIMS = 768;
 
 /** One vector for comparing texts by meaning (unit length, so the dot product is the cosine similarity). */
-export async function embedText(text: string, signal?: AbortSignal): Promise<{ vector: number[]; tokens: number }> {
+export async function embedText(text: string, feature: Feature, signal?: AbortSignal): Promise<{ vector: number[]; tokens: number }> {
     const j = await post(
         '/v2/embeddings',
         { model: EMBED_MODEL(), input: [`task: sentence similarity | query: ${text.slice(0, 6000)}`] },
-        { signal, attemptMs: 30_000, what: 'Sarvam embeddings' },
+        { signal, attemptMs: 30_000, what: 'Sarvam embeddings', feature, cost: (a) => embedInr(tokensOf(a)) },
     );
     const vector = j?.data?.[0]?.embedding;
     if (!Array.isArray(vector) || vector.length !== EMBED_DIMS) throw new SarvamError('embeddings returned no vector');
-    return { vector, tokens: Number(j?.usage?.prompt_tokens ?? j?.usage?.total_tokens ?? 0) };
+    return { vector, tokens: tokensOf(j) };
 }
+const tokensOf = (j: any) => Number(j?.usage?.prompt_tokens ?? j?.usage?.total_tokens ?? 0);
 
 /* ── Languages and voices ───────────────────────────────────────────── */
 
@@ -285,16 +334,20 @@ export function speechChunks(text: string, size = TTS_CHUNK): string[] {
 export async function speak(
     text: string,
     language: string,
+    feature: Feature,
     signal?: AbortSignal,
 ): Promise<{ mp3: Buffer; chars: number }> {
     const lang = languageOf(language);
     const parts: Buffer[] = [];
     let chars = 0;
-    for (const piece of speechChunks(text)) {
+    const pieces = speechChunks(text);
+    // Priced by length: the whole text is checked before the first piece is sent.
+    await ledger.ensure(feature, ttsInr(lang.tts, pieces.reduce((n, x) => n + x.length, 0)));
+    for (const piece of pieces) {
         const j = await post(
             '/text-to-speech',
             { text: piece, language_code: lang.code, model: lang.tts, speaker: lang.voice, output_audio_codec: 'mp3' },
-            { signal, attemptMs: 45_000, what: `Bulbul ${lang.tts}` },
+            { signal, attemptMs: 45_000, what: `Bulbul ${lang.tts}`, feature, estimateInr: ttsInr(lang.tts, piece.length) },
         );
         const b64 = Array.isArray(j?.audios) ? j.audios.join('') : '';
         if (!b64) throw new SarvamError('Bulbul returned no audio');
@@ -318,10 +371,13 @@ function audioForm(audio: Buffer, mimeType: string, fields: Record<string, strin
     return form;
 }
 
+/** Rough length of a recording from its size (about 4 KB a second for browser Opus and Bulbul MP3). */
+export const audioSeconds = (audio: Buffer) => Math.max(1, Math.round(audio.length / 4000));
+
 /** A spoken question. `language` 'unknown' lets Saaras detect it; the detected code comes back with the text. */
 export async function transcribe(
     audio: Buffer,
-    o: { mimeType?: string; language?: string; signal?: AbortSignal },
+    o: { mimeType?: string; language?: string; signal?: AbortSignal; feature: Feature; seconds?: number },
 ): Promise<{ text: string; language: string | null; confidence: number }> {
     const j = await post(
         '/speech-to-text',
@@ -330,7 +386,7 @@ export async function transcribe(
             mode: 'transcribe',
             language_code: o.language && isLanguage(o.language) ? o.language : 'unknown',
         }),
-        { signal: o.signal, attemptMs: 45_000, what: 'Saaras' },
+        { signal: o.signal, attemptMs: 45_000, what: 'Saaras', feature: o.feature, estimateInr: sttInr(o.seconds ?? audioSeconds(audio)) },
     );
     const text = String(j?.transcript ?? '').replace(/\s+/g, ' ').trim();
     return {
@@ -341,7 +397,13 @@ export async function transcribe(
 }
 
 /** Words heard in a generated clip, with start/end seconds, for timing the board to the voice. */
-export async function wordsOf(mp3: Buffer, language: string, signal?: AbortSignal): Promise<HeardWord[]> {
+export async function wordsOf(
+    mp3: Buffer,
+    language: string,
+    feature: Feature,
+    signal?: AbortSignal,
+    seconds?: number,
+): Promise<HeardWord[]> {
     const j = await post(
         '/speech-to-text',
         audioForm(mp3, 'audio/mpeg', {
@@ -350,7 +412,7 @@ export async function wordsOf(mp3: Buffer, language: string, signal?: AbortSigna
             language_code: isLanguage(language) ? language : 'unknown',
             timestamp_granularity: 'word',
         }),
-        { signal, attemptMs: 45_000, what: 'Saaras timestamps' },
+        { signal, attemptMs: 45_000, what: 'Saaras timestamps', feature, estimateInr: sttInr(seconds ?? audioSeconds(mp3)) },
     );
     const words: any[] = j?.words ?? [];
     return words
@@ -394,10 +456,12 @@ export function translateChunks(text: string, size = TRANSLATE_CHUNK): string[] 
 export async function translate(
     text: string,
     target: string,
-    o: { source?: string; signal?: AbortSignal } = {},
+    o: { source?: string; signal?: AbortSignal; feature: Feature },
 ): Promise<string> {
     const source = o.source || 'en-IN';
     if (!text.trim() || target === source || !isLanguage(target)) return text;
+    // Priced by length: the whole text is checked before the first piece is sent.
+    await ledger.ensure(o.feature, translateInr(text.length));
     const out: string[] = [];
     for (const piece of translateChunks(text)) {
         if (!piece.trim()) {
@@ -407,28 +471,149 @@ export async function translate(
         const j = await post(
             '/translate',
             { input: piece, source_language_code: source, target_language_code: target, model: TRANSLATE_MODEL() },
-            { signal: o.signal, attemptMs: 45_000, what: 'Sarvam Translate' },
+            { signal: o.signal, attemptMs: 45_000, what: 'Sarvam Translate', feature: o.feature, estimateInr: translateInr(piece.length) },
         );
         out.push(String(j?.translated_text ?? piece));
     }
     return out.join('');
 }
 
-/* ── Prices (₹, Sarvam list prices, Dec 2026) converted to USD for the spend counters ── */
+/* ── Sarvam Prism (Decisions API) ───────────────────────────────────── */
 
-const INR_PER_USD = Number(process.env.INR_PER_USD || 85);
-/** ₹ per 1M tokens: input, cached input, output. */
-const CHAT_INR = { input: 10, cached: 0.25, output: 25 };
-const EMBED_INR_PER_M = 2;
-/** ₹ per 10,000 characters of speech, and per hour of transcribed audio. */
-const TTS_INR_PER_10K = 15;
-const STT_INR_PER_HOUR = 30;
-const TRANSLATE_INR_PER_10K = 20;
+export const PRISM_MODEL = () => process.env.SARVAM_PRISM_MODEL || 'sarvam-prism';
 
-export const chatUsd = (u: { input: number; output: number; cached?: number }) =>
-    ((Math.max(0, u.input - (u.cached ?? 0)) * CHAT_INR.input + (u.cached ?? 0) * CHAT_INR.cached + u.output * CHAT_INR.output) / 1e6) /
-    INR_PER_USD;
-export const embedUsd = (tokens: number) => (tokens * EMBED_INR_PER_M) / 1e6 / INR_PER_USD;
-export const ttsUsd = (chars: number) => (chars * TTS_INR_PER_10K) / 10_000 / INR_PER_USD;
-export const sttUsd = (seconds: number) => (seconds * STT_INR_PER_HOUR) / 3600 / INR_PER_USD;
-export const translateUsd = (chars: number) => (chars * TRANSLATE_INR_PER_10K) / 10_000 / INR_PER_USD;
+export type PrismQuestion =
+    | { type: 'noul'; instructions?: string; criteria?: { true: string; false: string } }
+    | { type: 'choice'; instructions?: string; criteria: Record<string, string> };
+export type PrismAnswer =
+    | { type: 'noul'; noul: number }
+    | { type: 'choice'; choice: string; confidence: number; probabilities: Record<string, number> };
+
+/**
+ * Typed questions about a state, answered by Sarvam Prism with a calibrated probability for every option
+ * (POST /v2/systemone). Nothing is generated: billed on input tokens only.
+ */
+export async function decide(
+    state: string | Record<string, unknown>,
+    questions: Record<string, PrismQuestion>,
+    feature: Feature,
+    signal?: AbortSignal,
+): Promise<{ answers: Record<string, PrismAnswer>; tokens: number; model: string }> {
+    const model = PRISM_MODEL();
+    const j = await post(
+        '/v2/systemone',
+        { model, state, questions },
+        { signal, attemptMs: 30_000, attempts: 2, what: 'Sarvam Prism', feature, cost: (a) => prismInr(Number(a?.usage?.input_tokens ?? 0)) },
+    );
+    const answers = j?.answers;
+    if (!answers || typeof answers !== 'object') throw new SarvamError('Sarvam Prism returned no answers');
+    for (const id of Object.keys(questions)) if (!answers[id]) throw new SarvamError(`Sarvam Prism did not answer ${id}`);
+    return { answers, tokens: Number(j?.usage?.input_tokens ?? 0), model: String(j?.model ?? model) };
+}
+
+/** The probability of the top option of a Prism answer, and that option ('true'/'false' for yes/no). */
+export function topOf(a: PrismAnswer): { option: string; p: number } {
+    if (a.type === 'noul') return a.noul >= 0.5 ? { option: 'true', p: a.noul } : { option: 'false', p: 1 - a.noul };
+    return { option: a.choice, p: Number(a.probabilities?.[a.choice] ?? 0) };
+}
+
+/* ── Dictate (clean text from speech) ───────────────────────────────── */
+
+/** Dictate's clip route takes up to 30 seconds per recording. */
+export const DICTATE_CLIP_SECONDS = 30;
+
+/**
+ * A short recording as finished text: punctuation, no fillers or false starts (POST /v2/dictate, the clip route).
+ * `context` is a line about the situation, which helps Dictate spell the subject's terms. A degraded clip (the
+ * finishing step failed) returns the raw transcript and is not billed.
+ */
+export async function dictateClip(
+    audio: Buffer,
+    o: { mimeType: string; language?: string; context?: string; feature: Feature; signal?: AbortSignal },
+): Promise<{ text: string; language: string | null; seconds: number; degraded: string | null }> {
+    const form = audioForm(audio, o.mimeType, {
+        language_code: o.language && isLanguage(o.language) ? o.language : 'auto',
+        style: JSON.stringify({ preset: 'clean' }),
+        ...(o.context ? { context: JSON.stringify({ text: o.context.slice(0, 2000) }) } : {}),
+        ...(process.env.SARVAM_DICTATE_MODEL ? { model: process.env.SARVAM_DICTATE_MODEL } : {}),
+    });
+    const j = await post('/v2/dictate', form, {
+        signal: o.signal,
+        attemptMs: 60_000,
+        attempts: 2,
+        what: 'Dictate',
+        feature: o.feature,
+        estimateInr: dictateInr(DICTATE_CLIP_SECONDS),
+        cost: (a) => (a?.degraded ? 0 : dictateInr(Number(a?.usage?.audio_duration_s ?? DICTATE_CLIP_SECONDS))),
+    });
+    return {
+        text: String(j?.text ?? j?.transcript ?? '').trim(),
+        language: typeof j?.language_code === 'string' ? j.language_code : null,
+        seconds: Number(j?.usage?.audio_duration_s ?? 0),
+        degraded: j?.degraded ? String(j.degraded) : null,
+    };
+}
+
+/* ── Document AI (Parse) ────────────────────────────────────────────── */
+
+const DOC_DONE = new Set(['completed', 'partially_completed', 'failed', 'rejected']);
+const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * A PDF or page image as plain text in reading order (Document AI Parse: POST /doc-ai/v1/job/parse, then
+ * GET .../status until it finishes, then GET .../results). The file goes to Sarvam only; nothing is kept here.
+ * Billed per page; the estimate for `pages` is checked and recorded when the job is submitted.
+ */
+export async function parseDocument(
+    file: Buffer,
+    o: { filename: string; mimeType: string; pages: number; language?: string; feature: Feature; signal?: AbortSignal; waitMs?: number },
+): Promise<{ text: string; pages: number }> {
+    const form = new FormData();
+    form.set('file', new Blob([new Uint8Array(file)], { type: o.mimeType }), o.filename);
+    form.set('language', o.language && isLanguage(o.language) ? o.language : 'en-IN');
+    form.set('output_format', 'md');
+    const job = await post('/doc-ai/v1/job/parse', form, {
+        signal: o.signal,
+        attemptMs: 60_000,
+        attempts: 1,
+        what: 'Document AI parse',
+        feature: o.feature,
+        estimateInr: parseInr(o.pages),
+    });
+    const id = String(job?.job_id ?? '');
+    if (!JOB_ID.test(id)) throw new SarvamError('Document AI returned no job id');
+    const until = Date.now() + (o.waitMs ?? 120_000);
+    let status = String(job?.status ?? 'pending');
+    while (!DOC_DONE.has(status)) {
+        if (Date.now() > until) throw new SarvamError('Document AI took too long');
+        await new Promise((r) => setTimeout(r, 2000));
+        if (o.signal?.aborted) throw new SarvamError('aborted');
+        status = String((await getJson(`/doc-ai/v1/job/${id}/status`, { signal: o.signal, attemptMs: 20_000, what: 'Document AI status' }))?.status ?? '');
+    }
+    if (status === 'failed' || status === 'rejected') throw new SarvamError(`Document AI job ${status}`);
+    const res = await getJson(`/doc-ai/v1/job/${id}/results`, { signal: o.signal, attemptMs: 30_000, what: 'Document AI results' });
+    const pages: any[] = (res?.documents ?? []).flatMap((d: any) => d?.pages ?? []);
+    const text = pages
+        .sort((a, b) => Number(a?.page_num ?? 0) - Number(b?.page_num ?? 0))
+        .map((pg) =>
+            [...(pg?.blocks ?? [])]
+                .sort((a: any, b: any) => Number(a?.reading_order ?? 0) - Number(b?.reading_order ?? 0))
+                .map((b: any) => String(b?.text ?? '').replace(/<[^>]+>/g, ' ').replace(/[ \t]+/g, ' ').trim())
+                .filter(Boolean)
+                .join('\n'),
+        )
+        .join('\n\n')
+        .trim();
+    return { text, pages: pages.length };
+}
+
+/* ── Prices in USD for the per-row cost columns (from the ₹ prices in budget.ts, GST included) ── */
+
+export const INR_PER_USD = Number(process.env.INR_PER_USD || 85);
+
+export const chatUsd = (u: { input: number; output: number; cached?: number }, model = CHAT_MODEL()) => chatInr(model, u) / INR_PER_USD;
+export const embedUsd = (tokens: number) => embedInr(tokens) / INR_PER_USD;
+export const ttsUsd = (chars: number, model = 'bulbul:v4-flash') => ttsInr(model, chars) / INR_PER_USD;
+export const sttUsd = (seconds: number) => sttInr(seconds) / INR_PER_USD;
+export const translateUsd = (chars: number) => translateInr(chars) / INR_PER_USD;
+export const prismUsd = (tokens: number) => prismInr(tokens) / INR_PER_USD;

@@ -2,13 +2,14 @@ import { Inject, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
-import { isLanguage, translate, translateUsd } from '../../services/sarvam/sarvam';
-import { embed, intake, judgeSame } from './course-ai';
+import { SarvamError, isLanguage, languageOf, parseDocument, translate, translateUsd } from '../../services/sarvam/sarvam';
+import { BudgetError, ledger } from '../../services/sarvam/budget';
+import { courseFromDocument, embed, intake, judgeSame, translateSectionLlm } from './course-ai';
 import { gemmaSafety } from './course-safety';
 import { CourseNarrationService } from './course-narration.service';
-import { CourseSpendService } from './course-spend.service';
 import { courseLessonKey } from './course-tutor';
 import { ACCESS_POLICY, type AccessPolicy, type LessonLock } from '../access/access-policy';
+import { UsageLimits } from '../access/usage-limits';
 import { readClarifyConfig } from '../coach_clarify/clarify.config';
 
 const log = createContextLogger('Courses');
@@ -20,6 +21,11 @@ const FLOOR = 0.8;
 const DAILY_REQUESTS = Number(process.env.COURSES_DAILY_REQUESTS || 40);
 /** New courses an account may have waiting behind the one it is building. */
 const MAX_WAITING = Number(process.env.COURSES_MAX_WAITING || 3);
+/**
+ * How a whole lesson is translated: 'llm' (default) sends each section to Sarvam 105B as JSON, falling back to Sarvam
+ * Translate for a section that comes back unusable; 'translate' uses Sarvam Translate for everything.
+ */
+const LESSON_TRANSLATOR = () => (process.env.COURSES_LESSON_TRANSLATOR === 'translate' ? 'translate' : 'llm');
 
 export type RequestResult =
     | { status: 'matched'; slug: string; title: string; ready: boolean }
@@ -49,9 +55,9 @@ export type Viewer = { id: string; account: boolean };
 export class CoursesService {
     constructor(
         @InjectDataSource() private readonly db: DataSource,
-        private readonly spend: CourseSpendService,
         private readonly narration: CourseNarrationService,
         @Inject(ACCESS_POLICY) private readonly access: AccessPolicy,
+        private readonly limits: UsageLimits,
     ) {}
 
     /** Why this viewer can't open a lesson, or null (the access policy). Pro is only looked up when it matters. */
@@ -73,9 +79,14 @@ export class CoursesService {
         );
         if (n >= DAILY_REQUESTS)
             return { status: 'limit', message: 'That is a lot of requests for one day. Try again tomorrow.' };
+        // A few requests an hour (each costs an intake call); 429 past the limit. Given back if Sarvam is paused.
+        const ask = await this.limits.take('course_ask', userId);
 
         let usd = 0;
-        const ai = await intake(topic);
+        const ai = await intake(topic).catch(async (err) => {
+            if (err instanceof BudgetError) await this.limits.release(ask);
+            throw err;
+        });
         usd += ai.usd;
         const t = ai.data;
         if (t.decision === 'decline') {
@@ -132,8 +143,10 @@ export class CoursesService {
             }
         }
         const wait = Boolean(busy);
+        // One new course per account per day (matching an existing course above is never limited this way).
+        const fresh = await this.limits.take('course_new', userId);
 
-        // New course: course row, the request that holds this account's one running slot, and the week 1 job, together.
+        // New course: course row, the request that holds this account's one running slot, and the job for lesson 1, together.
         try {
             const out = await this.db.transaction(async (m) => {
                 const slug = await this.freeSlug(slugify(t.title));
@@ -157,8 +170,9 @@ export class CoursesService {
                     `INSERT INTO course_requests (coach_user_id, topic, normalised, course_id, outcome, cost_usd) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
                     [userId, topic.slice(0, 300), JSON.stringify(t), course.id, wait ? 'waiting' : 'generating', usd],
                 );
+                // Only the outline, week 1's plan and lesson 1 are written now; later lessons as learners reach them.
                 await m.query(
-                    `INSERT INTO course_jobs (course_id, week_n, request_id, status, stage, events) VALUES ($1, 1, $2, $3, $3, $4)`,
+                    `INSERT INTO course_jobs (course_id, week_n, lesson_n, request_id, status, stage, events) VALUES ($1, 1, 1, $2, $3, $3, $4)`,
                     [
                         course.id,
                         req.id,
@@ -176,10 +190,10 @@ export class CoursesService {
                 );
                 return course as { id: string; slug: string; title: string };
             });
-            await this.spend.add(usd);
             log.info('course queued', { userId, slug: out.slug, waiting: wait, usd: Number(usd.toFixed(4)) });
             return { status: 'queued', slug: out.slug, title: out.title, ...(wait ? { after: busy!.title } : {}) };
         } catch (err: any) {
+            await this.limits.release(fresh);
             // A second tab won the race for this account's one running slot.
             if (String(err?.code) === '23505') {
                 const b = await this.running(userId);
@@ -240,7 +254,36 @@ export class CoursesService {
             `INSERT INTO course_requests (coach_user_id, topic, normalised, course_id, outcome, reason, cost_usd) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
             [userId, topic.slice(0, 300), JSON.stringify(t), courseId, outcome, reason, usd],
         );
-        await this.spend.add(usd);
+    }
+
+    /**
+     * "Start a course from your syllabus or notes": Document AI parses the upload (never stored here), Sarvam 105B
+     * turns the text into a course request, and that request takes the normal path (intake, safety, matching). One
+     * per account per day and a few site-wide (UsageLimits 'document'); the count is given back if Sarvam fails.
+     */
+    async requestFromDocument(
+        userId: string,
+        file: { buffer: Buffer; mimetype: string; originalname: string; pages: number },
+    ): Promise<RequestResult & { topic?: string }> {
+        const used = await this.limits.take('document', userId);
+        let topic: string;
+        try {
+            const doc = await parseDocument(file.buffer, {
+                filename: file.originalname.replace(/[^\w.-]+/g, '_').slice(0, 80) || 'document',
+                mimeType: file.mimetype,
+                pages: file.pages,
+                feature: 'extras',
+            });
+            if (doc.text.length < 40) return { status: 'declined', message: 'We could not read enough text in that file. Try a clearer scan, or type the topic.' };
+            const r = await courseFromDocument(doc.text);
+            topic = [r.data.topic, r.data.summary].map((x) => String(x ?? '').trim()).filter(Boolean).join('. ').slice(0, 300);
+            log.info('course topic from document', { userId, pages: doc.pages, chars: doc.text.length, usd: Number(r.usd.toFixed(4)) });
+        } catch (err) {
+            await this.limits.release(used);
+            throw err;
+        }
+        if (!topic || !topic.trim()) return { status: 'declined', message: 'That file does not look like a syllabus or study notes. Try another, or type the topic.' };
+        return { ...(await this.request(userId, topic)), topic };
     }
 
     /** The course this account is generating right now, if any. */
@@ -439,9 +482,9 @@ export class CoursesService {
     }
 
     /**
-     * Translates a lesson because a learner asked for it ("Translate this lesson"). Sarvam Translate runs once per
-     * lesson and language; the result is stored and served to every later learner. Refused once the day's Sarvam
-     * budget is used up (CourseSpendService). Code blocks are kept as they are.
+     * Translates a lesson because a learner asked for it ("Translate this lesson"): once per lesson and language
+     * (translateLessonSections: Sarvam 105B per section), stored and served to every later learner. Two new
+     * translations per account per day; refused once the day's translation budget is used up. Code blocks are kept.
      */
     async translation(
         slug: string,
@@ -452,7 +495,6 @@ export class CoursesService {
     ): Promise<
         | { lang: string; title: string; sections: unknown[] }
         | { locked: Exclude<LessonLock, null> }
-        | { overBudget: true }
         | null
     > {
         if (!isLanguage(lang) || lang === 'en-IN') return null;
@@ -471,12 +513,20 @@ export class CoursesService {
         if (hit) return { lang, title: hit.title, sections: hit.sections };
         const key = `${row.id}/${lang}`;
         let p = this.translating.get(key);
-        if (!p && !(await this.spend.withinBudget())) {
-            log.warn('translation refused: daily Sarvam budget used up', { lessonId: row.id, lang });
-            return { overBudget: true };
-        }
         if (!p) {
-            p = this.translateLesson(row, lang).finally(() => this.translating.delete(key));
+            // Over the day's translation budget: BudgetError (503 with a plain message). Stored translations still open.
+            await ledger.ensure('translation').catch((err) => {
+                log.warn('translation refused: daily Sarvam budget used up', { lessonId: row.id, lang });
+                throw err;
+            });
+            // Two new translations per account per day (429 past it); a translation that fails is given back.
+            const used = await this.limits.take('translation', viewer!.id);
+            p = this.translateLesson(row, lang)
+                .catch(async (err) => {
+                    await this.limits.release(used);
+                    throw err;
+                })
+                .finally(() => this.translating.delete(key));
             this.translating.set(key, p);
         }
         return p;
@@ -488,42 +538,93 @@ export class CoursesService {
         row: { id: string; course_id: string; title: string; sections: any[] },
         lang: string,
     ) {
-        let chars = row.title.length;
-        const tr = (text: string) => {
-            chars += text.length;
-            return translateMd(text, lang);
-        };
-        const title = await translate(row.title, lang);
-        const sections = [];
-        for (const s of row.sections ?? []) {
-            sections.push({
-                ...s,
-                title: await tr(String(s.title ?? '')),
-                md: await tr(String(s.md ?? '')),
-                quiz: await Promise.all((s.quiz ?? []).map(async (q: any) => ({ q: await tr(q.q), a: await tr(q.a) }))),
-                myths: await Promise.all(
-                    (s.myths ?? []).map(async (m: any) => ({ myth: await tr(m.myth), reality: await tr(m.reality) })),
-                ),
-            });
-        }
-        const usd = translateUsd(chars);
+        const t0 = Date.now();
+        const out = await translateLessonSections(row, lang, LESSON_TRANSLATOR());
+        const { title, sections, usd, chars, by } = out;
         await this.db.query(
             `INSERT INTO course_translations (lesson_id, lang, title, sections, cost_usd) VALUES ($1,$2,$3,$4,$5)
              ON CONFLICT (lesson_id, lang) DO NOTHING`,
             [row.id, lang, title, JSON.stringify(sections), usd],
         );
         await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [row.course_id, usd]);
-        await this.spend.add(usd);
-        log.info('lesson translated', { lessonId: row.id, lang, chars, usd: Number(usd.toFixed(4)) });
+        log.info('lesson translated', { lessonId: row.id, lang, chars, by, usd: Number(usd.toFixed(4)), sec: Math.round((Date.now() - t0) / 1000) });
         return { lang, title, sections };
     }
 }
 
-/** Translates Markdown prose and leaves fenced code blocks untouched. */
+/**
+ * A lesson's title and sections in `lang`, billed to 'translation'. 'llm': each section (and the title) is one
+ * Sarvam 105B call, JSON in and out with the same shape, code fences kept out of the model; a section whose answer
+ * is unusable (wrong shape, a lost code block) is done with Sarvam Translate instead. 'translate': Sarvam Translate for every string.
+ */
+export async function translateLessonSections(
+    row: { title: string; sections: any[] },
+    lang: string,
+    mode: 'llm' | 'translate',
+): Promise<{ title: string; sections: any[]; usd: number; chars: number; by: Record<string, number> }> {
+    let usd = 0;
+    let chars = 0;
+    const by: Record<string, number> = { 'sarvam-105b': 0, 'sarvam-translate': 0 };
+    const language = languageOf(lang).name;
+    const withTranslate = async (s: any) => {
+        const tr = (text: string) => {
+            chars += text.length;
+            usd += translateUsd(text.length);
+            return translateMd(text, lang);
+        };
+        by['sarvam-translate']++;
+        return {
+            ...s,
+            title: await tr(String(s.title ?? '')),
+            md: await tr(String(s.md ?? '')),
+            quiz: await Promise.all((s.quiz ?? []).map(async (q: any) => ({ q: await tr(q.q), a: await tr(q.a) }))),
+            myths: await Promise.all((s.myths ?? []).map(async (m: any) => ({ myth: await tr(m.myth), reality: await tr(m.reality) }))),
+        };
+    };
+    const one = async (s: any) => {
+        if (mode === 'translate') return withTranslate(s);
+        try {
+            const r = await translateSectionLlm(
+                { title: String(s.title ?? ''), md: String(s.md ?? ''), quiz: s.quiz ?? [], myths: s.myths ?? [] },
+                language,
+            );
+            usd += r.usd;
+            chars += r.chars;
+            by['sarvam-105b']++;
+            return { ...s, ...r.section };
+        } catch (err) {
+            // Out of budget, or Sarvam refused the call (no credits, rate limit after retries): the translation fails
+            // and can be asked for again. Only an unusable answer (wrong shape, lost code block) falls back.
+            if (err instanceof BudgetError || (err instanceof SarvamError && err.status)) throw err;
+            log.warn('section translation fell back to sarvam translate', { kind: s.kind, err: String((err as Error)?.message ?? err).slice(0, 160) });
+            return withTranslate(s);
+        }
+    };
+    const [head, ...sections] = await Promise.all([one({ kind: 'title', title: row.title, md: '', quiz: [], myths: [] }), ...(row.sections ?? []).map(one)]);
+    return { title: head.title, sections, usd, chars, by };
+}
+
+/** Translates Markdown prose with Sarvam Translate and leaves fenced code blocks untouched. */
 async function translateMd(md: string, lang: string): Promise<string> {
     if (!md.trim()) return md;
     const parts = md.split(/(```[\s\S]*?```)/g);
     const out: string[] = [];
-    for (const part of parts) out.push(part.startsWith('```') ? part : await translate(part, lang));
+    for (const part of parts) out.push(part.startsWith('```') ? part : await translate(part, lang, { feature: 'translation' }));
     return out.join('');
+}
+
+/**
+ * Pages in an upload, checked against its content (not only its declared type): 1 for a PNG or JPEG, the page
+ * objects of a PDF, or null when the bytes are not that kind of file or the page count can't be read.
+ */
+export function documentPages(buf: Buffer, mimetype: string): number | null {
+    if (mimetype === 'image/png') return buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? 1 : null;
+    if (mimetype === 'image/jpeg') return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff ? 1 : null;
+    if (mimetype !== 'application/pdf' || buf.subarray(0, 5).toString('latin1') !== '%PDF-') return null;
+    const text = buf.toString('latin1');
+    const pages = (text.match(/\/Type\s*\/Page(?![a-zA-Z])/g) ?? []).length;
+    if (pages > 0) return pages;
+    // Page objects inside compressed object streams: the page tree's largest /Count.
+    const counts = [...text.matchAll(/\/Count\s+(\d+)/g)].map((m) => Number(m[1]));
+    return counts.length ? Math.max(...counts) : null;
 }

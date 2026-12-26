@@ -22,7 +22,9 @@ import {
     scriptOf,
 } from './board/board';
 import { ClarifyConfig, readClarifyConfig } from './clarify.config';
-import { isLanguage, languageOf, translate } from '../../services/sarvam/sarvam';
+import { isLanguage, languageOf, topOf, translate } from '../../services/sarvam/sarvam';
+import { BudgetError, ledger } from '../../services/sarvam/budget';
+import { LimitError, UsageLimits } from '../access/usage-limits';
 import { ClarifyUsageService } from './clarify-usage.service';
 import { LessonChapter, LessonContext, chapterOf, chapterText, fullText, outline } from './context/lesson-context';
 import { prompts } from '../../prompts';
@@ -84,6 +86,7 @@ export class CoachClarifyService {
         @InjectDataSource() private readonly db: DataSource,
         private readonly usage: ClarifyUsageService,
         @Inject(ACCESS_POLICY) private readonly access: AccessPolicy,
+        private readonly limits: UsageLimits,
     ) {}
 
     get cfg(): ClarifyConfig {
@@ -157,6 +160,16 @@ export class CoachClarifyService {
                 'too_long',
                 'That recording is too long. Ask a shorter question.',
             );
+        // Over the day's Sarvam budget for Hey Coach: refused before anything is counted. Saved notes still open.
+        if (!(await ledger.allows('coach')))
+            return refuse(HttpStatus.SERVICE_UNAVAILABLE, 'budget', 'Hey Coach is paused for today. Your saved notes are still here.');
+        // A few asks an hour (account_usage), then the daily ask cap (coach_clarify_usage).
+        try {
+            await this.limits.take('coach_ask', userId);
+        } catch (err) {
+            if (err instanceof LimitError) return refuse(HttpStatus.TOO_MANY_REQUESTS, 'hourly_limit', err.message);
+            throw err;
+        }
         const day = await this.usage.reserveAsk(userId, cfg.dailyAsks);
         if (!day)
             return refuse(
@@ -212,7 +225,7 @@ export class CoachClarifyService {
             // The embedding (of what was said) runs alongside the guard: one round trip less when it is answerable.
             const embedding = az.embed(`${p.lesson.title}: ${question}`, signal);
             embedding.catch(() => undefined);
-            const guard = await this.guard(az, cfg, p.lesson, chapter, question, calls, signal);
+            const guard = await this.guard(az, cfg, p.lesson, chapter, question, calls, signal, lang);
             mark('guard');
             if (guard.decision !== 'answer' || !guard.question.trim()) {
                 const unclear = guard.decision === 'unclear';
@@ -363,7 +376,9 @@ export class CoachClarifyService {
             await this.usage
                 .add(p.userId, p.day, { input_tokens: tokens().input, output_tokens: tokens().output })
                 .catch(() => undefined);
-            if (!aborted)
+            if (!aborted && err instanceof BudgetError)
+                yield { event: 'error', data: { code: 'budget', message: 'Hey Coach is paused for today. Your saved notes are still here.' } };
+            else if (!aborted)
                 yield {
                     event: 'error',
                     data: { code: 'internal', message: 'Hey Coach could not answer that. Try again.' },
@@ -373,7 +388,12 @@ export class CoachClarifyService {
 
     /* ── Pipeline steps, shared by live asks (run) and bulk pre-generation (pregenerate) ─────────────────────── */
 
-    /** Is the question about this lesson? Returns the guard's decision and its rewritten question. */
+    /**
+     * Is the question about this lesson? Sarvam Prism decides answer / decline / unclear with a calibrated
+     * probability. A confident decline or unclear is final; a confident answer to an English question is used as
+     * asked. Otherwise (low confidence, Prism failed, or a question in another language that needs an English
+     * rewrite) the Sarvam 105B guard decides and rewrites the question.
+     */
     private async guard(
         az: SarvamClarify,
         cfg: ClarifyConfig,
@@ -382,7 +402,15 @@ export class CoachClarifyService {
         question: string,
         calls: CallCost[],
         signal: AbortSignal,
+        lang = 'en-IN',
     ): Promise<GuardResult> {
+        const decided = await this.prismGuard(az, cfg, lesson, chapter, question, calls, signal).catch((err) => {
+            if (err instanceof BudgetError) throw err;
+            log.warn('prism guard failed, asking sarvam-105b', { error: String(err?.message ?? err).slice(0, 160) });
+            return null;
+        });
+        const english = lang === 'en-IN' && /^[\x20-\x7e]*$/.test(question);
+        if (decided && (decided.decision !== 'answer' || english)) return decided;
         const g = prompts.coach.guard(outline(lesson), chapterText(lesson, chapter, 5000), { course: lesson.course?.title });
         const r = await az.json<GuardResult>({
             model: cfg.guardModel,
@@ -397,6 +425,35 @@ export class CoachClarifyService {
         });
         calls.push({ role: 'guard', model: r.model, ...r.usage });
         return r.data;
+    }
+
+    /** The guard's decision from Sarvam Prism, or null when its top probability is under the threshold. */
+    private async prismGuard(
+        az: SarvamClarify,
+        cfg: ClarifyConfig,
+        lesson: LessonContext,
+        chapter: LessonChapter | null,
+        question: string,
+        calls: CallCost[],
+        signal: AbortSignal,
+    ): Promise<GuardResult | null> {
+        const q = prompts.coach.guardDecision({ course: lesson.course?.title });
+        const r = await az.decide(
+            { course: lesson.course?.title ?? '', lesson: outline(lesson), chapter: chapterText(lesson, chapter, 3000), question },
+            { decision: { type: 'choice', instructions: q.instructions, criteria: q.criteria } },
+            signal,
+        );
+        calls.push({ role: 'guard-prism', model: r.model, input: r.tokens, output: 0 });
+        const top = topOf(r.answers.decision);
+        log.info('prism guard', { lesson: lesson.key, option: top.option, p: Number(top.p.toFixed(3)), threshold: cfg.prismThreshold });
+        if (top.p < cfg.prismThreshold || !['answer', 'decline', 'unclear'].includes(top.option)) return null;
+        const decision = top.option as GuardResult['decision'];
+        return {
+            decision,
+            category: decision === 'answer' ? 'this_lesson' : decision === 'unclear' ? 'garbled' : 'off_topic',
+            question: decision === 'answer' ? question : '',
+            reason: `sarvam-prism p=${top.p.toFixed(2)}`,
+        };
     }
 
     /** A published clarification that fully answers `asked` (embedding search, then the matcher decides), or null. */
@@ -504,7 +561,7 @@ export class CoachClarifyService {
                 board = sanitise(draft.data);
             } catch (e) {
                 if (!(e instanceof BoardError)) throw e;
-                feedback = [`The board plan was not usable: ${e.message}. Write 3 to 5 full scenes.`];
+                feedback = [`The board plan was not usable: ${e.message}. Write 2 or 3 full scenes, each 25 to 60 words.`];
                 board = null;
                 continue;
             }
@@ -563,7 +620,7 @@ export class CoachClarifyService {
                 ttsChars += scene.say.length;
                 const ms = mp3DurationMs(mp3);
                 audioMs += ms;
-                const words = await speech.wordsOf(mp3, o.lang, o.signal).catch(() => []);
+                const words = await speech.wordsOf(mp3, o.lang, o.signal, ms / 1000).catch(() => []);
                 const aligned = alignWords(scene.say, words, ms);
                 const file = `s${i + 1}.mp3`;
                 await store.put(id, file, mp3);
@@ -633,14 +690,14 @@ export class CoachClarifyService {
         const k = `${lang}\n${text}`;
         const hit = this.translated.get(k);
         if (hit) return hit;
-        const out = await translate(text, lang).catch(() => text);
+        const out = await translate(text, lang, { feature: 'coach' }).catch(() => text);
         this.translated.set(k, out);
         return out;
     }
 
     /** The board's words in `lang` (Sarvam Translate): titles, spoken lines, headings and notes. Diagram labels stay. */
     private async inLanguageBoard<B extends Clarification>(board: B, lang: string): Promise<B> {
-        const tr = (s: string) => (s && s.trim() ? translate(s, lang).catch(() => s) : Promise.resolve(s));
+        const tr = (s: string) => (s && s.trim() ? translate(s, lang, { feature: 'coach' }).catch(() => s) : Promise.resolve(s));
         const [title, summary, example, takeaway] = await Promise.all(
             [board.title, board.summary, board.example, board.takeaway].map(tr),
         );

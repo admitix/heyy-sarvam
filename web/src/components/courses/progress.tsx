@@ -11,7 +11,9 @@ import { cn } from "@/lib/utils";
 import { isLessonDone, markLessonDone, useCourseProgress } from "@/lib/courses/progress-store";
 
 export type NextWeek = { week: number; status: "ready" | "started" | "writing" | "pro" | "locked" | "last" } | null;
-export type WeekProgress = { percent: number; done: string[]; items: string[]; next: NextWeek };
+/** The lesson after the one just finished: written already, being written, queued now, or behind sign-in or Pro. */
+export type NextLesson = { week: number; n: number; slug: string | null; status: "ready" | "writing" | "queued" | "pro" | "signin" | "last" };
+export type WeekProgress = { percent: number; done: string[]; items: string[]; next: NextWeek; nextLesson?: NextLesson };
 
 /** A progress ring that animates to `pct`. */
 export function Ring({ pct, size = 56, label }: { pct: number; size?: number; label?: string }) {
@@ -42,12 +44,21 @@ export function Ring({ pct, size = 56, label }: { pct: number; size?: number; la
 
 export function nextWeekText(n: NextWeek): { text: string; href?: string; cta?: string } | null {
   if (!n) return null;
-  if (n.status === "started") return { text: `You passed 80% of this week. We are writing week ${n.week} for you now.` };
-  if (n.status === "writing") return { text: `Week ${n.week} is being written. It will be ready soon.` };
+  if (n.status === "started" || n.status === "writing") return { text: `Week ${n.week} is being written. It will be ready soon.` };
   if (n.status === "ready") return { text: `Week ${n.week} is ready for you.` };
-  if (n.status === "pro") return { text: `You passed 80% of this week. Week ${n.week} and the rest of the course come with Pro.`, href: "/pricing", cta: "See Pro" };
+  if (n.status === "pro") return { text: `Week ${n.week} and the rest of the course come with Pro.`, href: "/pricing", cta: "See Pro" };
   if (n.status === "last") return { text: "This is the last week of the course." };
-  return { text: `Finish 80% of this week to unlock week ${n.week}.` };
+  return { text: `Week ${n.week} is written as you finish this week's lessons.` };
+}
+/** What happens to the next lesson now that this one is done (each lesson is written when the one before is finished). */
+export function nextLessonText(n: NextLesson | undefined, slug: string): { text: string; href?: string; cta?: string } | null {
+  if (!n) return null;
+  const href = n.slug ? `/c/${slug}/${n.week}/${n.slug}` : undefined;
+  if (n.status === "ready") return { text: "The next lesson is ready.", href, cta: "Open it" };
+  if (n.status === "queued" || n.status === "writing") return { text: "We are writing the next lesson for you now. It takes a few minutes.", href: `/c/${slug}`, cta: "Watch the build" };
+  if (n.status === "pro") return { text: `Week ${n.week} and the rest of the course come with Pro.`, href: "/pricing", cta: "See Pro" };
+  if (n.status === "signin") return { text: "Sign in and mark this lesson done to have the next one written.", href: "/login", cta: "Log in" };
+  return { text: "This is the last lesson of the course." };
 }
 
 
@@ -73,7 +84,7 @@ export function LessonDone({ lessonId, practiceHref, slug, week, lessonSlug }: {
       setState("error");
     }
   };
-  const nx = nextWeekText(p?.next ?? null);
+  const nx = nextLessonText(p?.nextLesson, slug) ?? nextWeekText(p?.next ?? null);
   return (
     <div className="rounded-[var(--lv2-r-lg)] border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] p-6 shadow-[var(--lv2-elev-stamp)]">
       <AnimatePresence mode="wait">

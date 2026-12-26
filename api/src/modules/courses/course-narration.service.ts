@@ -6,7 +6,7 @@ import { createContextLogger } from 'src/logger/winston.logger';
 import { LANGUAGES, isLanguage, languageOf, speak, translate, translateUsd, ttsUsd } from '../../services/sarvam/sarvam';
 import { AudioStore } from '../coach_clarify/audio-store';
 import { readClarifyConfig } from '../coach_clarify/clarify.config';
-import { CourseSpendService } from './course-spend.service';
+import { UsageLimits } from '../access/usage-limits';
 import { type TutorPlan, planLines } from './course-tutor';
 
 const log = createContextLogger('CourseNarration');
@@ -18,7 +18,8 @@ const log = createContextLogger('CourseNarration');
  * language with Sarvam Translate, then spoken by Bulbul in the voice chosen for the language.
  *
  * Only lines that are in the lesson's stored plan can be spoken, so the endpoint cannot be used to synthesise
- * arbitrary text; the cost of a lesson is bounded by its plan.
+ * arbitrary text; the cost of a lesson is bounded by its plan. A new clip needs a signed-in learner (60 a day,
+ * UsageLimits 'clip'); clips already made play for everyone. Billed to the 'voice' feature.
  */
 export type VoiceId = (typeof LANGUAGES)[number]['code'];
 export const isVoice = (v: string): v is VoiceId => isLanguage(v);
@@ -41,7 +42,7 @@ export class CourseNarrationService {
 
     constructor(
         @InjectDataSource() private readonly db: DataSource,
-        private readonly spend: CourseSpendService,
+        private readonly limits: UsageLimits,
     ) {}
 
     private store() {
@@ -106,8 +107,12 @@ export class CourseNarrationService {
         };
     }
 
-    /** One clip's MP3, recording it first if needed. Null when the line is not in the lesson's plan. */
-    async clip(lessonId: string, v: VoiceId, key: string): Promise<Buffer | null> {
+    /**
+     * One clip's MP3, recording it first if needed. Null when the line is not in the lesson's plan; 'signin' when the
+     * clip is not made yet and `maker` (the learner allowed to make new clips) is null. Throws BudgetError (503) when
+     * the voice budget is used up and LimitError (429) past the learner's daily clips.
+     */
+    async clip(lessonId: string, v: VoiceId, key: string, maker: string | null): Promise<Buffer | null | 'signin'> {
         const { plan, courseId } = await this.planOf(lessonId);
         if (!plan) return null;
         const line = planLines(plan).find((l) => clipKey(v, l.text) === key);
@@ -128,10 +133,15 @@ export class CourseNarrationService {
         }
         const flightKey = `${lessonId}/${v}/${key}`;
         let p = this.inflight.get(flightKey);
-        // Over the day's Sarvam budget: no new clip (the tutor falls back to the browser's voice for this line).
-        if (!p && !(await this.spend.withinBudget())) throw new Error('daily Sarvam budget used up');
         if (!p) {
-            p = this.record(lessonId, courseId, v, key, line.text).finally(() => this.inflight.delete(flightKey));
+            if (!maker) return 'signin';
+            const used = await this.limits.take('clip', maker);
+            p = this.record(lessonId, courseId, v, key, line.text)
+                .catch(async (err) => {
+                    await this.limits.release(used);
+                    throw err;
+                })
+                .finally(() => this.inflight.delete(flightKey));
             this.inflight.set(flightKey, p);
         }
         return (await p).mp3;
@@ -140,11 +150,12 @@ export class CourseNarrationService {
     private async record(lessonId: string, courseId: string, v: VoiceId, key: string, text: string) {
         const t0 = Date.now();
         const signal = AbortSignal.timeout(90_000);
-        const spoken = v === 'en-IN' ? text : await translate(text, v, { signal });
-        const { mp3, chars } = await speak(spoken, v, signal);
+        // Sarvam Translate puts the line into the language, then Bulbul speaks it.
+        const spoken = v === 'en-IN' ? text : await translate(text, v, { signal, feature: 'voice' });
+        const { mp3, chars } = await speak(spoken, v, 'voice', signal);
         const ms = estimateMs(spoken);
         await this.store().put(storeId(lessonId, v), `${key}.mp3`, mp3);
-        const usd = ttsUsd(chars) + (v === 'en-IN' ? 0 : translateUsd(text.length));
+        const usd = ttsUsd(chars, languageOf(v).tts) + (v === 'en-IN' ? 0 : translateUsd(text.length));
         await this.db.query(
             `INSERT INTO course_narration (lesson_id, voice, clip, ms, chars, cost_usd) VALUES ($1,$2,$3,$4,$5,$6)
              ON CONFLICT (lesson_id, voice, clip) DO UPDATE SET ms = EXCLUDED.ms`,
@@ -152,7 +163,6 @@ export class CourseNarrationService {
         );
         await this.db.query(`UPDATE course_lessons SET cost_usd = cost_usd + $2 WHERE id = $1`, [lessonId, usd]);
         if (courseId) await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [courseId, usd]);
-        await this.spend.add(usd);
         log.info('narration made', {
             lessonId,
             language: v,

@@ -24,7 +24,7 @@ const FAQ = [
   },
   {
     q: "How are new weeks made?",
-    a: "When you finish 80% of a week, we write the next week for you. It is ready before you need it. Anyone who takes the course after you gets it at once.",
+    a: "Each lesson is written when someone finishes the one before it, and each week's practice when someone first opens it. Anyone who takes the course after you gets them at once.",
   },
   {
     q: "Can I cancel?",

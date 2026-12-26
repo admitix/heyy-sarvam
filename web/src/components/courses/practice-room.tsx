@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, m } from "motion/react";
-import { Check, ClipboardCheck, FlaskConical, Loader2, Target, X } from "lucide-react";
+import { Check, ClipboardCheck, FlaskConical, Loader2, Mic, Square, Target, X } from "lucide-react";
 import { PUBLIC_API } from "@/lib/api-base";
 import { coachFetch } from "@/lib/session";
 import { Ring, nextWeekText, type WeekProgress } from "./progress";
@@ -250,7 +250,10 @@ function TaskCard({ kind, slug, week, task, prior, onProgress }: { kind: "lab" |
         </ul>
       </div>
       <div>
-        <label htmlFor={`task-${kind}`} className="text-[15px] font-semibold text-[var(--lv2-ink)]">Your work</label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor={`task-${kind}`} className="text-[15px] font-semibold text-[var(--lv2-ink)]">Your work</label>
+          <DictateButton slug={slug} week={week} kind={kind} onText={(t) => setText((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${t}` : t))} />
+        </div>
         <textarea id={`task-${kind}`} value={text} onChange={(e) => setText(e.target.value)} rows={12} maxLength={12000} className="mt-2 w-full rounded-2xl border border-[var(--lv2-line)] bg-[var(--lv2-card)] p-4 text-[15px] outline-none focus:border-[var(--lv2-ink)]" placeholder="Write or paste your work here" />
         <button type="button" disabled={busy || text.trim().length < 20} onClick={() => void submit()} className="mt-3 inline-flex h-12 items-center gap-2 rounded-[14px] bg-[var(--lv2-ink)] px-5 font-semibold text-[var(--lv2-paper)] disabled:opacity-50">
           {busy ? <Loader2 aria-hidden size={16} className="animate-spin" /> : <ClipboardCheck aria-hidden size={16} />} {busy ? "Reviewing your work" : "Submit for review"}
@@ -277,6 +280,118 @@ function TaskCard({ kind, slug, week, task, prior, onProgress }: { kind: "lab" |
           )}
         </AnimatePresence>
       </div>
+    </div>
+  );
+}
+
+/** Dictate takes clips of up to 30 seconds; a minute's answer is sent as two. */
+const CLIP_SECONDS = 29.5;
+const MAX_SECONDS = 60;
+const recordingType = () =>
+  ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find((t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported?.(t)) ?? "";
+
+type Recording = { stream: MediaStream; recorder: MediaRecorder | null; clips: Blob[]; started: number; clipStarted: number; timer: number; stopping: boolean };
+
+/**
+ * "Speak your answer": records up to a minute in the browser, the API turns it into clean text with Sarvam Dictate,
+ * and the text lands in the answer box for the learner to edit before submitting. Nothing is sent until they stop.
+ */
+function DictateButton({ slug, week, kind, onText }: { slug: string; week: number; kind: "lab" | "residency"; onText: (text: string) => void }) {
+  const [state, setState] = useState<"idle" | "recording" | "sending">("idle");
+  const [secs, setSecs] = useState(0);
+  const [err, setErr] = useState<string | null>(null);
+  const rec = useRef<Recording | null>(null);
+  useEffect(
+    () => () => {
+      const r = rec.current;
+      if (!r) return;
+      window.clearInterval(r.timer);
+      r.stopping = true;
+      r.recorder?.state === "recording" && r.recorder.stop();
+      r.stream.getTracks().forEach((t) => t.stop());
+    },
+    [],
+  );
+  const send = async (r: Recording) => {
+    window.clearInterval(r.timer);
+    r.stream.getTracks().forEach((t) => t.stop());
+    rec.current = null;
+    const clips = r.clips.filter((b) => b.size > 0);
+    if (!clips.length) return setState("idle");
+    setState("sending");
+    try {
+      const form = new FormData();
+      form.set("kind", kind);
+      clips.forEach((b, i) => form.append("audio", b, `answer-${i + 1}.${/mp4/.test(b.type) ? "m4a" : /ogg/.test(b.type) ? "ogg" : "webm"}`));
+      const res = await coachFetch(api(slug, week, "/dictate"), { method: "POST", body: form });
+      const j = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(j?.message);
+      if (j?.data?.text) onText(j.data.text);
+      else setErr("We could not hear an answer. Try again, closer to the microphone.");
+    } catch (e) {
+      setErr(e instanceof Error && e.message ? e.message : "We could not turn that into text. Type your answer instead.");
+    } finally {
+      setState("idle");
+    }
+  };
+  const startClip = (r: Recording) => {
+    const type = recordingType();
+    const recorder = new MediaRecorder(r.stream, type ? { mimeType: type } : undefined);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    recorder.onstop = () => {
+      r.clips.push(new Blob(chunks, { type: (recorder.mimeType || type || "audio/webm").split(";")[0] }));
+      if (r.stopping || r.clips.length >= 2) void send(r);
+      else startClip(r);
+    };
+    r.recorder = recorder;
+    r.clipStarted = Date.now();
+    recorder.start();
+  };
+  const start = async () => {
+    setErr(null);
+    if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) return setErr("This browser cannot record audio. Type your answer instead.");
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      return setErr("Allow the microphone to speak your answer, or type it instead.");
+    }
+    const r: Recording = { stream, recorder: null, clips: [], started: Date.now(), clipStarted: Date.now(), timer: 0, stopping: false };
+    rec.current = r;
+    setSecs(0);
+    setState("recording");
+    startClip(r);
+    r.timer = window.setInterval(() => {
+      const now = Date.now();
+      setSecs(Math.floor((now - r.started) / 1000));
+      if (now - r.started >= MAX_SECONDS * 1000) stop();
+      else if (r.clips.length === 0 && now - r.clipStarted >= CLIP_SECONDS * 1000 && r.recorder?.state === "recording") r.recorder.stop();
+    }, 250);
+  };
+  const stop = () => {
+    const r = rec.current;
+    if (!r || r.stopping) return;
+    r.stopping = true;
+    if (r.recorder?.state === "recording") r.recorder.stop();
+    else void send(r);
+  };
+  return (
+    <div className="flex flex-col items-end">
+      <button
+        type="button"
+        onClick={() => (state === "recording" ? stop() : void start())}
+        disabled={state === "sending"}
+        aria-pressed={state === "recording"}
+        className={cn(
+          "inline-flex h-9 items-center gap-2 rounded-full border-2 px-3 text-[14px] font-semibold disabled:opacity-60",
+          state === "recording" ? "border-[var(--lv2-ember)] text-[var(--lv2-ember)]" : "border-[var(--lv2-ink)] text-[var(--lv2-ink)]",
+        )}
+      >
+        {state === "sending" ? <Loader2 aria-hidden size={15} className="animate-spin" /> : state === "recording" ? <Square aria-hidden size={14} /> : <Mic aria-hidden size={15} />}
+        {state === "sending" ? "Writing it down" : state === "recording" ? `Stop (${MAX_SECONDS - secs}s left)` : "Speak your answer"}
+      </button>
+      {err && <p className="mt-1 max-w-xs text-right text-[13px] text-[var(--lv2-ember)]">{err}</p>}
     </div>
   );
 }

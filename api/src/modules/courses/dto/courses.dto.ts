@@ -83,3 +83,13 @@ export class LangQuery {
     @IsIn(LANGS)
     lang?: (typeof LANGS)[number];
 }
+
+/** Form fields sent with a spoken practice answer (the audio is the multipart "audio" part, up to two clips). */
+export class DictateDto {
+    @IsIn(['lab', 'residency'])
+    kind: 'lab' | 'residency';
+
+    @IsOptional()
+    @IsIn(LANGS)
+    lang?: (typeof LANGS)[number];
+}

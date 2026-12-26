@@ -130,7 +130,7 @@ export default async function Home() {
             {[
               { n: "01", i: Compass, t: "Describe your goal", d: "Write what you want to learn, in your own words. We check the request and match it to the catalogue. If the course exists, it opens at once." },
               { n: "02", i: PenLine, t: "Start learning at once", d: "A new course gets a full curriculum, beginner to advanced. We open lesson 1 as soon as it is ready. The rest of the week arrives while you study." },
-              { n: "03", i: BookOpenCheck, t: "Progress, and the course grows", d: "Practise and get your work reviewed. When you finish 80% of a week, we write the next one. It is ready before you need it." },
+              { n: "03", i: BookOpenCheck, t: "Progress, and the course grows", d: "Practise and get your work reviewed. When you finish a lesson, we write the next one for you. Anyone after you gets it at once." },
             ].map((s, i) => (
               <Reveal as="li" key={s.n} delay={i * 0.08} className="heyy-step relative rounded-[24px] border border-[var(--lv2-line)] bg-[var(--lv2-card)] p-7">
                 <div className="flex items-center justify-between">

@@ -37,7 +37,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     alternates: { canonical: path },
   };
 }
-/** One lesson in the learner's language: the page through Sarvam Translate, the tutor and Hey Coach through Bulbul. */
+/** One lesson in the learner's language: the page through Sarvam 105B, the tutor and Hey Coach through Sarvam Translate and Bulbul. */
 export default async function CourseLessonPage({ params, searchParams }: Props) {
   const p = parse(await params);
   if (!p) notFound();
@@ -94,7 +94,7 @@ export default async function CourseLessonPage({ params, searchParams }: Props) 
             )}
           </header>
           {l.locked ? (
-            <Locked l={l} here={here} />
+            <Locked l={l} here={here} prevHref={prev ? `/c/${l.course_slug}/${prev.week}/${prev.slug}` : null} />
           ) : (
             <>
               <nav aria-label="On this page" className="mb-10 flex flex-wrap gap-2">
@@ -124,7 +124,7 @@ export default async function CourseLessonPage({ params, searchParams }: Props) 
               </div>
               <p className="mt-10 text-[13px] text-[var(--lv2-muted)]">
                 Written with Sarvam 105B and checked by a second model for accuracy.
-                {lang !== "en-IN" && tr ? " Translated with Sarvam Translate." : ""}
+                {lang !== "en-IN" && tr ? " Translated with Sarvam AI." : ""}
               </p>
             </>
           )}
@@ -147,7 +147,7 @@ export default async function CourseLessonPage({ params, searchParams }: Props) 
               className="rounded-[var(--lv2-r-md)] border-2 border-[var(--lv2-ink)] p-4 text-right hover:bg-[var(--lv2-card)]"
             >
               <span className="lv2-mono inline-flex items-center gap-1 text-[11px] uppercase text-[var(--lv2-muted)]">
-                Next {next.status !== "ready" && "· being written"} <ArrowRight aria-hidden size={12} />
+                Next {next.status === "writing" ? "· being written" : next.status !== "ready" ? "· written when you finish this one" : ""} <ArrowRight aria-hidden size={12} />
               </span>
               <span className="mt-1 block font-medium text-[var(--lv2-ink)]">{next.title}</span>
             </Link>
@@ -158,15 +158,32 @@ export default async function CourseLessonPage({ params, searchParams }: Props) 
     </>
   );
 }
-function Locked({ l, here }: { l: NonNullable<Awaited<ReturnType<typeof getLesson>>>; here: string }) {
+function Locked({ l, here, prevHref }: { l: NonNullable<Awaited<ReturnType<typeof getLesson>>>; here: string; prevHref: string | null }) {
   const box = "rounded-[var(--lv2-r-lg)] border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] p-6 shadow-[var(--lv2-elev-stamp)] sm:p-8";
-  if (l.locked === "writing")
+  // Lessons are written on demand: "writing" is a lesson in progress; any other unwritten lesson waits for the one before.
+  if (l.locked === "writing" && l.status === "writing")
     return (
       <div className={box}>
         <PenLine aria-hidden className="heyy-scribble text-[var(--lv2-ember)]" />
         <p className="mt-3 text-[18px] font-semibold text-[var(--lv2-ink)]">This lesson is being written right now.</p>
         <Link href={`/c/${l.course_slug}`} className="mt-4 inline-flex font-semibold underline underline-offset-2">
           Watch the build
+        </Link>
+      </div>
+    );
+  if (l.locked === "writing")
+    return (
+      <div className={box}>
+        <PenLine aria-hidden className="text-[var(--lv2-ember)]" />
+        <p className="mt-3 text-[18px] font-semibold text-[var(--lv2-ink)]">This lesson is written when you finish the one before.</p>
+        <p className="mt-2 text-[var(--lv2-ink-2)]">Mark the previous lesson done and we write this one for you. It takes a few minutes. You&rsquo;ll learn to:</p>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-[var(--lv2-ink-2)]">
+          {l.objectives.map((o) => (
+            <li key={o}>{o}</li>
+          ))}
+        </ul>
+        <Link href={prevHref ?? `/c/${l.course_slug}`} className="mt-4 inline-flex font-semibold underline underline-offset-2">
+          {prevHref ? "Go to the previous lesson" : "Back to the course"}
         </Link>
       </div>
     );

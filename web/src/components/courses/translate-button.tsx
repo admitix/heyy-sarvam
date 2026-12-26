@@ -38,9 +38,8 @@ export function TranslateButton(p: { slug: string; week: number; lesson: string;
     const j = r ? await r.json().catch(() => null) : null;
     setState("error");
     setMessage(
-      r?.status === 429
-        ? "You have translated a lot of lessons this hour. Try again later."
-        : (j?.message as string) || "The translation didn't work. Try again in a moment.",
+      (j?.message as string) ||
+        (r?.status === 429 ? "You have translated a lot of lessons today. Try again tomorrow." : "The translation didn't work. Try again in a moment."),
     );
   };
   return (

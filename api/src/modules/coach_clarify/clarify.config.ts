@@ -3,7 +3,7 @@
  * defaults to OFF: `CLARIFY_ENABLED` must be exactly `true`.
  *
  * Every role runs on Sarvam AI (services/sarvam/sarvam.ts):
- *   - guard:    is the question about this lesson? (Sarvam 105B, low effort)
+ *   - guard:    is the question about this lesson? (Sarvam Prism decides; Sarvam 105B, low effort, when Prism is unsure)
  *   - matcher:  does a stored answer fully answer this question? (Sarvam 105B, low effort)
  *   - teacher:  writes the spoken script and the board plan, in the learner's language (Sarvam 105B)
  *   - reviewer: checks a new answer before other learners may reuse it (Sarvam 105B, low effort)
@@ -24,6 +24,8 @@ export type ClarifyConfig = {
     embedDims: number;
     /** Cosine similarity a stored answer needs before the matcher even sees it. */
     candidateSimilarity: number;
+    /** Top probability a Sarvam Prism guard decision needs to be used (CLARIFY_PRISM_THRESHOLD). */
+    prismThreshold: number;
     /** Matcher score (1-5) a stored answer needs to be reused. */
     reuseScore: number;
     /** Reviewer score (1-5) a new answer needs to be shared with other learners. */
@@ -68,13 +70,14 @@ export function readClarifyConfig(env: NodeJS.ProcessEnv = process.env): Clarify
         embedModel: str(env.SARVAM_EMBED_MODEL, 'embeddinggemma-2'),
         embedDims: 768,
         candidateSimilarity: float(env.CLARIFY_CANDIDATE_SIMILARITY, 0.6, 0, 1),
+        prismThreshold: float(env.CLARIFY_PRISM_THRESHOLD, 0.6, 0.5, 1),
         reuseScore: int(env.CLARIFY_REUSE_SCORE, 4, 1, 5),
         shareScore: int(env.CLARIFY_SHARE_SCORE, 4, 1, 5),
         retireDownvotes: int(env.CLARIFY_RETIRE_DOWNVOTES, 3, 1, 1000),
         maxAudioBytes: int(env.CLARIFY_MAX_AUDIO_BYTES, 4 * 1024 * 1024, 64 * 1024, 20 * 1024 * 1024),
         maxQuestionChars: int(env.CLARIFY_MAX_QUESTION_CHARS, 600, 50, 4000),
         dailyAsks: int(env.CLARIFY_DAILY_ASKS, 20, 1, 10000),
-        dailyGenerations: int(env.CLARIFY_DAILY_GENERATIONS, 8, 0, 10000),
+        dailyGenerations: int(env.CLARIFY_DAILY_GENERATIONS, 3, 0, 10000),
         globalDailyGenerations: int(env.CLARIFY_GLOBAL_DAILY_GENERATIONS, 300, 0, 1000000),
         rpm: int(env.CLARIFY_RPM, 4, 1, 60),
         timeoutMs: int(env.CLARIFY_TIMEOUT_MS, 180_000, 10_000, 600_000),

@@ -198,6 +198,9 @@ function fallbackVoice(): SpeechSynthesisVoice | null {
  * A step's spoken lines in teaching order: the point, then its notes, then its board, each with its clip in the
  * chosen voice (the Indian clip where the line has one, else the plan's own).
  */
+/** Audio lines fetched ahead of the one playing. */
+const PREFETCH_AHEAD = 2;
+
 function linesOf(s: TutorStep, voice: TutorVoice = "us"): (Line & { beat: Beat })[] {
   const pick = (a?: StepAudio, inA?: StepAudio) => (voice === "in" ? (inA ?? a) : a);
   const out: (Line & { beat: Beat })[] = [{ beat: "main", say: s.say, audio: pick(s.audio, s.audioIn) }];
@@ -634,10 +637,18 @@ export function LessonTutor({
     return p;
   }, []);
 
+  /**
+   * Fetches the clip of step `from`'s first line and at most PREFETCH_AHEAD lines after it, never the whole lesson:
+   * a clip is made (and paid for) the first time anyone fetches it.
+   */
   const prefetch = useCallback(
-    (from: number, n = 3) => {
-      for (let k = from; k < Math.min(from + n, steps.length); k++)
-        for (const l of linesOf(steps[k], voiceRef.current)) if (l.audio?.src) fetchClip(l.audio.src);
+    (from: number) => {
+      let left = 1 + PREFETCH_AHEAD;
+      for (let k = from; k < steps.length && left > 0; k++)
+        for (const l of linesOf(steps[k], voiceRef.current)) {
+          if (left-- <= 0) break;
+          if (l.audio?.src) fetchClip(l.audio.src);
+        }
     },
     [steps, fetchClip],
   );
@@ -1210,7 +1221,7 @@ export function LessonTutor({
         setNoteFocus([]);
         setWords(0);
         setBoardNote(null);
-        prefetch(i, 4);
+        prefetch(i);
         setPhase("loading");
         const mark = await locate(s.find, s.mark, s.note, token, "always", s.covers?.units);
         if (stale()) return;
@@ -2050,7 +2061,7 @@ export function LessonTutor({
                     confirm={phase !== "done"}
                     onChange={(v) => {
                       voiceRef.current = v;
-                      prefetch(index, 3);
+                      prefetch(index);
                     }}
                   />
                 )}

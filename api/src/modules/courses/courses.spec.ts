@@ -174,3 +174,58 @@ describe('OpenAccessPolicy (no accounts)', () => {
         expect(open.lessonKeyWeek('stage-1/intro')).toBeNull();
     });
 });
+
+import { DEFAULT_LIMITS, overLimit, readLimit } from '../access/usage-limits';
+import { documentPages } from './courses.service';
+import { MAX_SCENES, capWords, sanitise } from '../coach_clarify/board/board';
+
+describe('per-account limits', () => {
+    it('has the agreed defaults', () => {
+        expect(DEFAULT_LIMITS).toMatchObject({
+            course_ask: { perHour: 3 },
+            course_new: { perDay: 1 },
+            coach_ask: { perHour: 10 },
+            translation: { perDay: 2 },
+            clip: { perDay: 60 },
+            grade: { perDay: 10 },
+            dictate: { perDay: 3 },
+            document: { perDay: 1, sitePerDay: 3 },
+        });
+    });
+    it('refuses at the hourly, daily and site-wide limits', () => {
+        expect(overLimit({ perHour: 3 }, { hour: 2, day: 9, siteDay: 99 })).toBeNull();
+        expect(overLimit({ perHour: 3 }, { hour: 3, day: 3, siteDay: 3 })).toBe('hour');
+        expect(overLimit({ perDay: 1 }, { hour: 0, day: 1, siteDay: 1 })).toBe('day');
+        expect(overLimit({ perDay: 1, sitePerDay: 3 }, { hour: 0, day: 0, siteDay: 3 })).toBe('site');
+        expect(overLimit({ perDay: 1, sitePerDay: 3 }, { hour: 0, day: 0, siteDay: 2 })).toBeNull();
+    });
+    it('reads overrides from the environment', () => {
+        expect(readLimit('clip', { USAGE_CLIP_PER_DAY: '5' })).toEqual({ perHour: undefined, perDay: 5, sitePerDay: undefined });
+        expect(readLimit('document', {})).toEqual({ perHour: undefined, perDay: 1, sitePerDay: 3 });
+    });
+});
+
+describe('document uploads', () => {
+    it('counts PDF pages and checks image signatures', () => {
+        const pdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Pages /Count 2 >>\n2 0 obj << /Type /Page >>\n3 0 obj << /Type /Page >>\n', 'latin1');
+        expect(documentPages(pdf, 'application/pdf')).toBe(2);
+        expect(documentPages(Buffer.from('not a pdf'), 'application/pdf')).toBeNull();
+        expect(documentPages(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]), 'image/png')).toBe(1);
+        expect(documentPages(Buffer.from([0xff, 0xd8, 0xff, 0xe0]), 'image/jpeg')).toBe(1);
+        expect(documentPages(Buffer.from([0xff, 0xd8, 0xff, 0xe0]), 'image/png')).toBeNull();
+    });
+});
+
+describe('Hey Coach answer length', () => {
+    const say = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ') + '.';
+    it('keeps at most 3 scenes and cuts a spoken line to 60 words', () => {
+        const scene = (n: number) => ({ say: say(n), heading: 'h', drawing: { kind: 'cards', caption: '', cards: [] } as any, notes: [] });
+        const c = sanitise({ title: 't', summary: 's', example: 'e', takeaway: 'k', scenes: [scene(30), scene(90), scene(40), scene(40)] } as any);
+        expect(c.scenes.length).toBe(MAX_SCENES);
+        expect(c.scenes[1].say.split(/\s+/).length).toBeLessThanOrEqual(60);
+    });
+    it('cuts at a sentence end when there is one in the second half', () => {
+        const text = `${say(40)} ${say(40)}`;
+        expect(capWords(text)).toBe(say(40));
+    });
+});

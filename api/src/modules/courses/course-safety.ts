@@ -1,4 +1,5 @@
 import { chatUsd, llmGenerate } from '../../services/sarvam/sarvam';
+import { BudgetError } from '../../services/sarvam/budget';
 import { prompts } from '../../prompts';
 
 /**
@@ -29,6 +30,7 @@ export async function gemmaSafety(kind: 'course request' | 'lesson', content: st
     const model = GEMMA_MODEL();
     try {
         const r = await llmGenerate({
+            feature: 'courses',
             model,
             system: prompts.safety,
             user: `Content type: ${kind}\n<content>\n${content.slice(0, 24_000).replace(/<\/?content>/g, '')}\n</content>`,
@@ -39,10 +41,12 @@ export async function gemmaSafety(kind: 'course request' | 'lesson', content: st
             signal,
         });
         const v = parseVerdict(r.text);
-        const usd = chatUsd(r.usage);
+        const usd = chatUsd(r.usage, model);
         if (!v) return { safe: true, category: 'none', reason: 'unparseable verdict', model, usd, error: 'unparseable' };
         return { ...v, model, usd };
     } catch (err: any) {
+        // Out of budget is not "unavailable": the step waits instead of publishing without the second check.
+        if (err instanceof BudgetError) throw err;
         return { safe: true, category: 'none', reason: 'check unavailable', model, usd: 0, error: String(err?.message ?? err).slice(0, 200) };
     }
 }

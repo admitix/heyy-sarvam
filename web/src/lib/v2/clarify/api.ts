@@ -166,7 +166,7 @@ async function failure(res: Response): Promise<ClarifyError> {
   if (res.status === 402)
     return new ClarifyError(msg ?? "Hey Coach on this week comes with Pro.", "pro");
   if (res.status === 429)
-    return j.code === "daily_limit"
+    return j.code === "daily_limit" || j.code === "hourly_limit"
       ? new ClarifyError(
           msg ?? "You have asked a lot today. Hey Coach is back tomorrow.",
           "limit",

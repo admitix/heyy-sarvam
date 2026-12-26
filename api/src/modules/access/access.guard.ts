@@ -18,6 +18,7 @@ import { timingSafeEqual } from 'crypto';
 import { DataSource } from 'typeorm';
 import { SESSION_HEADER, decodeLearner, newLearnerId, readCookie, setLearnerCookie } from '../learner/learner-session';
 import { ACCESS_POLICY, OpenAccessPolicy, type AccessPolicy, type CoachPrincipal } from './access-policy';
+import { UsageLimits } from './usage-limits';
 
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS']);
 const SIGN_IN_MESSAGE = 'accountGuard:message';
@@ -171,10 +172,10 @@ export class SiteThrottlerGuard extends ThrottlerGuard {
     }
 }
 
-const GUARDS = [LearnerGuard, OptionalLearnerGuard, AccountGuard, LearnerThrottlerGuard];
+const GUARDS = [LearnerGuard, OptionalLearnerGuard, AccountGuard, LearnerThrottlerGuard, UsageLimits];
 
 /**
- * The learner guards and the access policy, for every module (global). forRoot(true) leaves ACCESS_POLICY to a
+ * The learner guards, the per-account usage limits and the access policy, for every module (global). forRoot(true) leaves ACCESS_POLICY to a
  * global module that provides it (the private billing module); forRoot(false) provides OpenAccessPolicy.
  */
 @Global()

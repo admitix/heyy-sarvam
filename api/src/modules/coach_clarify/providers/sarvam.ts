@@ -2,6 +2,7 @@ import {
     CHAT_MODEL,
     EMBED_DIMS,
     SarvamError,
+    decide,
     embedText,
     llmJson,
     sarvamConfigured,
@@ -9,12 +10,15 @@ import {
     transcribe,
     wordsOf as sarvamWordsOf,
     type HeardWord,
+    type PrismAnswer,
+    type PrismQuestion,
 } from '../../../services/sarvam/sarvam';
 
 /**
- * Hey Coach on Sarvam AI: Sarvam 105B for the guard, matcher, teacher and reviewer (strict JSON Schema),
- * EmbeddingGemma 2 for the reuse search, Saaras v4 for the question and the word timings, and Bulbul for the voice.
- * The service calls only this surface, so it never sees HTTP or keys.
+ * Hey Coach on Sarvam AI: Sarvam Prism for the guard's answer-or-decline decision, Sarvam 105B for the guard's
+ * rewrite (and as the guard when Prism fails), matcher, teacher and reviewer (strict JSON Schema), EmbeddingGemma 2
+ * for the reuse search, Saaras v4 for the question and the word timings, and Bulbul for the voice.
+ * The service calls only this surface, so it never sees HTTP or keys. Every call is billed to the 'coach' feature.
  */
 export type Usage = { input: number; output: number; cached?: number; written?: number };
 export type JsonResult<T> = { data: T; usage: Usage; model: string };
@@ -60,6 +64,7 @@ export class SarvamClarify {
         const strict = opts.strict !== false;
         try {
             const r = await llmJson<T>({
+                feature: 'coach',
                 model: opts.model || CHAT_MODEL(),
                 system: strict
                     ? opts.system
@@ -81,7 +86,20 @@ export class SarvamClarify {
 
     async embed(text: string, signal?: AbortSignal): Promise<{ vector: number[]; tokens: number }> {
         try {
-            return await embedText(text, signal);
+            return await embedText(text, 'coach', signal);
+        } catch (e) {
+            return wrap(e);
+        }
+    }
+
+    /** Typed questions answered by Sarvam Prism with a probability for every option. */
+    async decide(
+        state: string | Record<string, unknown>,
+        questions: Record<string, PrismQuestion>,
+        signal?: AbortSignal,
+    ): Promise<{ answers: Record<string, PrismAnswer>; tokens: number; model: string }> {
+        try {
+            return await decide(state, questions, 'coach', signal);
         } catch (e) {
             return wrap(e);
         }
@@ -96,9 +114,10 @@ export async function transcribeQuestion(
     signal?: AbortSignal,
 ): Promise<{ text: string; language: string | null; confidence: number; seconds: number }> {
     try {
-        const r = await transcribe(audio, { mimeType, language: language === 'auto' ? undefined : language, signal });
         // Opus at the browser's default bitrate is about 4 KB a second; good enough for the cost estimate.
-        return { ...r, seconds: Math.round(audio.length / 4000) };
+        const seconds = Math.round(audio.length / 4000);
+        const r = await transcribe(audio, { mimeType, language: language === 'auto' ? undefined : language, signal, feature: 'coach', seconds });
+        return { ...r, seconds };
     } catch (e) {
         return wrap(e);
     }
@@ -106,15 +125,15 @@ export async function transcribeQuestion(
 
 export async function synthesise(text: string, language: string, signal?: AbortSignal): Promise<Buffer> {
     try {
-        return (await speak(text, language, signal)).mp3;
+        return (await speak(text, language, 'coach', signal)).mp3;
     } catch (e) {
         return wrap(e);
     }
 }
 
-export async function wordsOf(mp3: Buffer, language: string, signal?: AbortSignal): Promise<HeardWord[]> {
+export async function wordsOf(mp3: Buffer, language: string, signal?: AbortSignal, seconds?: number): Promise<HeardWord[]> {
     try {
-        return await sarvamWordsOf(mp3, language, signal);
+        return await sarvamWordsOf(mp3, language, 'coach', signal, seconds);
     } catch (e) {
         return wrap(e);
     }

@@ -1,12 +1,35 @@
-import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Inject, NotFoundException, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import {
+    BadRequestException,
+    Body,
+    Controller,
+    Get,
+    HttpCode,
+    HttpException,
+    HttpStatus,
+    Inject,
+    NotFoundException,
+    Param,
+    PayloadTooLargeException,
+    Post,
+    Query,
+    Req,
+    Res,
+    UploadedFile,
+    UploadedFiles,
+    UseGuards,
+    UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, OptionalLearnerGuard } from '../access/access.guard';
 import { ACCESS_POLICY, type AccessPolicy } from '../access/access-policy';
 import { CourseNarrationService, isVoice } from './course-narration.service';
 import { CourseProgressService } from './course-progress.service';
-import { CoursesService } from './courses.service';
-import { AnswerDto, CatalogueQueryDto, CourseRequestDto, CourseSlugParam, DrillParams, LangQuery, LessonParams, TaskParams, WeekParams } from './dto/courses.dto';
+import { CoursesService, documentPages } from './courses.service';
+import { AnswerDto, CatalogueQueryDto, CourseRequestDto, CourseSlugParam, DictateDto, DrillParams, LangQuery, LessonParams, TaskParams, WeekParams } from './dto/courses.dto';
+import { BudgetError } from '../../services/sarvam/budget';
+import { LimitError } from '../access/usage-limits';
 import { LANGUAGES } from '../../services/sarvam/sarvam';
 import { createContextLogger } from '../../logger/winston.logger';
 const log = createContextLogger('CoursesController');
@@ -20,6 +43,12 @@ function unwrap<T extends { ok: boolean }>(r: T | { ok: false; status: number; m
     return rest;
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Recordings the browser makes (MediaRecorder) and common audio files. */
+const AUDIO_TYPES = /^(audio\/(webm|ogg|mp4|mpeg|wav|x-wav|aac|x-m4a)|video\/webm)(;.*)?$/;
+const DICTATE_MAX_BYTES = 2 * 1024 * 1024;
+const DOCUMENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'];
+const DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
+const DOCUMENT_MAX_PAGES = 3;
 
 /** Courses on demand (heyy.coach). Reading is public; asking, progress and practice use the learner's anonymous session. */
 @Controller('courses')
@@ -69,6 +98,37 @@ export class CoursesController {
         return { message: 'Answer checked.', statusCode: HttpStatus.OK, data: unwrap(await this.progress.answerDrill(req.coachUser.id, p.slug, p.week, p.drill, dto.answer)) };
     }
 
+    /**
+     * A spoken answer to the lab or the real-world task, as text for the learner to edit (Dictate). Up to two clips
+     * ("audio" parts, at most 30 seconds each, 2 MB in all). Declared before ':kind' so the static path wins.
+     */
+    @Post(':slug/weeks/:week/practice/dictate')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 6 } })
+    @UseInterceptors(
+        FilesInterceptor('audio', 2, {
+            limits: { fileSize: DICTATE_MAX_BYTES, files: 2, fields: 4 },
+            fileFilter: (_req, file, cb) =>
+                AUDIO_TYPES.test(file.mimetype ?? '') ? cb(null, true) : cb(new BadRequestException('Only audio recordings are accepted.'), false),
+        }),
+    )
+    async dictate(@Req() req: Authed, @Param() p: WeekParams, @Body() dto: DictateDto, @UploadedFiles() files: Express.Multer.File[] | undefined) {
+        const clips = (files ?? []).filter((f) => f.size > 0);
+        if (!clips.length) throw new BadRequestException('Record your answer first.');
+        if (clips.reduce((n, f) => n + f.size, 0) > DICTATE_MAX_BYTES) throw new PayloadTooLargeException('That recording is too long. Keep it under a minute.');
+        const r = await this.progress.dictate(
+            req.coachUser.id,
+            p.slug,
+            p.week,
+            dto.kind,
+            clips.map((f) => ({ buffer: f.buffer, mimetype: f.mimetype.split(';')[0] })),
+            dto.lang,
+        );
+        return { message: 'Dictated.', statusCode: HttpStatus.OK, data: unwrap(r) };
+    }
+
     @Post(':slug/weeks/:week/practice/:kind')
     @UseGuards(AccountGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
@@ -78,24 +138,39 @@ export class CoursesController {
     }
 
     /**
-     * One tutor line's audio in a language, made on first request (Sarvam Translate + Bulbul) and stored. Public: an
-     * audio fetch carries no session, and only lines in the lesson's own plan can be spoken. Declared before ':slug'
-     * so the static prefix wins.
+     * One tutor line's audio in a language, made on first request (Sarvam Translate + Bulbul) and stored. Clips that
+     * exist play for everyone; a new clip needs a signed-in learner (401 otherwise, 429 past the daily clips, 503 when
+     * the voice budget is used up), and the tutor uses the browser's voice for that line. Only lines in the lesson's
+     * own plan can be spoken. Declared before ':slug' so the static prefix wins.
      */
     @Get('narration/:lesson/:voice/:clip')
+    @UseGuards(OptionalLearnerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 300 } })
-    async narrationClip(@Param('lesson') lesson: string, @Param('voice') voice: string, @Param('clip') clip: string, @Res() res: Response) {
+    async narrationClip(
+        @Req() req: MaybeAuthed,
+        @Param('lesson') lesson: string,
+        @Param('voice') voice: string,
+        @Param('clip') clip: string,
+        @Res() res: Response,
+    ) {
         const key = clip.match(/^([0-9a-f]{16})\.mp3$/)?.[1];
         if (!UUID.test(lesson) || !isVoice(voice) || !key) return res.status(HttpStatus.NOT_FOUND).json({ statusCode: 404, message: 'Not found' });
+        const viewer = req.coachUser;
+        const maker = viewer && (viewer.account || !this.access.accounts) ? viewer.id : null;
         try {
-            const mp3 = await this.narration.clip(lesson, voice, key);
+            const mp3 = await this.narration.clip(lesson, voice, key, maker);
             if (!mp3) return res.status(HttpStatus.NOT_FOUND).json({ statusCode: 404, message: 'Not found' });
+            if (mp3 === 'signin')
+                return res.status(HttpStatus.UNAUTHORIZED).setHeader('Cache-Control', 'no-store').json({ statusCode: 401, message: 'Sign in to hear the tutor\u2019s voice on new lines.' });
             res.setHeader('Content-Type', 'audio/mpeg');
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
             res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
             return res.end(mp3);
         } catch (err: any) {
+            res.setHeader('Cache-Control', 'no-store');
+            if (err instanceof LimitError || err instanceof BudgetError)
+                return res.status(err.getStatus()).json({ statusCode: err.getStatus(), message: err.message });
             log.error('narration clip failed', { lesson, voice, clip: key, err: String(err?.message ?? err).slice(0, 300) });
             // The tutor falls back to the browser's voice for a line that fails.
             return res.status(HttpStatus.SERVICE_UNAVAILABLE).json({ statusCode: 503, message: 'Narration is not available right now.' });
@@ -108,6 +183,37 @@ export class CoursesController {
     @Throttle({ default: { ttl: 60_000, limit: 6 } })
     async request(@Req() req: Authed, @Body() dto: CourseRequestDto) {
         const data = await this.service.request(req.coachUser.id, dto.topic);
+        return { message: 'Course request.', statusCode: HttpStatus.OK, data };
+    }
+
+    /**
+     * "Start a course from your syllabus or notes": a PDF (at most 3 pages) or a page image, at most 5 MB. Document AI
+     * reads it, Sarvam 105B turns it into a course request, and the request takes the normal path. The file is read
+     * in memory and never stored.
+     */
+    @Post('requests/document')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 3 } })
+    @UseInterceptors(
+        FileInterceptor('file', {
+            limits: { fileSize: DOCUMENT_MAX_BYTES, files: 1, fields: 0 },
+            fileFilter: (_req, file, cb) =>
+                DOCUMENT_TYPES.includes(file.mimetype ?? '') ? cb(null, true) : cb(new BadRequestException('Upload a PDF, PNG or JPEG file.'), false),
+        }),
+    )
+    async requestFromDocument(@Req() req: Authed, @UploadedFile() file: Express.Multer.File | undefined) {
+        if (!file?.size) throw new BadRequestException('Choose a file first.');
+        const pages = documentPages(file.buffer, file.mimetype);
+        if (pages === null) throw new BadRequestException('That file is not a readable PDF, PNG or JPEG.');
+        if (pages > DOCUMENT_MAX_PAGES) throw new BadRequestException(`Upload at most ${DOCUMENT_MAX_PAGES} pages.`);
+        const data = await this.service.requestFromDocument(req.coachUser.id, {
+            buffer: file.buffer,
+            mimetype: file.mimetype,
+            originalname: file.originalname,
+            pages,
+        });
         return { message: 'Course request.', statusCode: HttpStatus.OK, data };
     }
 
@@ -176,9 +282,9 @@ export class CoursesController {
     }
 
     /**
-     * Translates the lesson because the learner pressed "Translate this lesson" (Sarvam Translate, once per lesson and
-     * language, then stored for everyone). Needs an account, a few per learner per hour, and stops for the day when the
-     * Sarvam budget is used up.
+     * Translates the lesson because the learner pressed "Translate this lesson" (Sarvam 105B, once per lesson and
+     * language, then stored for everyone). Needs an account; two new translations per account per day (429), and 503
+     * for the day when the translation budget is used up.
      */
     @Post(':slug/weeks/:week/lessons/:lesson/translation')
     @HttpCode(HttpStatus.OK)
@@ -190,8 +296,6 @@ export class CoursesController {
         const data = await this.service.translation(p.slug, p.week, p.lesson, q.lang, req.coachUser);
         if (!data) throw new NotFoundException('No such lesson.');
         if ('locked' in data) throw new HttpException(this.access.lockMessage(data.locked), this.access.lockStatus(data.locked));
-        if ('overBudget' in data)
-            throw new HttpException('Translations are paused for today. Please try again tomorrow.', HttpStatus.SERVICE_UNAVAILABLE);
         return { message: 'Translation.', statusCode: HttpStatus.OK, data };
     }
 
