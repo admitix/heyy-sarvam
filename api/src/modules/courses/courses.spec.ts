@@ -229,3 +229,39 @@ describe('Hey Coach answer length', () => {
         expect(capWords(text)).toBe(say(40));
     });
 });
+
+import { NARRATION_ENGINE, clipKey } from './course-narration.service';
+import { type AiFallback, registerFallback } from '../../services/ai/router';
+import { voiceId } from '../../services/sarvam/sarvam';
+
+describe('narration clip names', () => {
+    const saved = process.env.AI_ROUTE;
+    afterEach(() => {
+        registerFallback(null);
+        if (saved === undefined) delete process.env.AI_ROUTE;
+        else process.env.AI_ROUTE = saved;
+    });
+    const line = 'The n squared term dictates behavior at scale.';
+
+    it('differ by voice, language and words, and ignore surrounding space', () => {
+        const a = clipKey('mr-IN', line, 'sarvam:bulbul:v4-flash:ritu_mr_narration');
+        expect(a).toMatch(/^[0-9a-f]{16}$/);
+        expect(clipKey('mr-IN', ` ${line}\n`, 'sarvam:bulbul:v4-flash:ritu_mr_narration')).toBe(a);
+        expect(clipKey('mr-IN', line, 'google:mr-IN-Chirp3-HD-Kore')).not.toBe(a);
+        expect(clipKey('hi-IN', line, 'sarvam:bulbul:v4-flash:ritu_mr_narration')).not.toBe(a);
+        expect(clipKey('mr-IN', `${line}!`, 'sarvam:bulbul:v4-flash:ritu_mr_narration')).not.toBe(a);
+        expect(NARRATION_ENGINE).toBeGreaterThanOrEqual(2);
+    });
+
+    it('follow the route, so the plan and the clip endpoint agree and a route change makes new clips', () => {
+        registerFallback({ name: 'google', voice: (l: string) => `${l}-Chirp3-HD-Kore` } as unknown as AiFallback);
+        process.env.AI_ROUTE = 'sarvam';
+        const onSarvam = clipKey('mr-IN', line);
+        expect(onSarvam).toBe(clipKey('mr-IN', line, voiceId('mr-IN')));
+        expect(onSarvam).toBe(clipKey('mr-IN', line, 'sarvam:bulbul:v4-flash:ritu_mr_narration'));
+        process.env.AI_ROUTE = 'fallback';
+        const onGoogle = clipKey('mr-IN', line);
+        expect(onGoogle).toBe(clipKey('mr-IN', line, 'google:mr-IN-Chirp3-HD-Kore'));
+        expect(onGoogle).not.toBe(onSarvam);
+    });
+});

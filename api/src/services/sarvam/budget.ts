@@ -2,7 +2,7 @@ import { HttpException, HttpStatus, Injectable, OnModuleInit } from '@nestjs/com
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
-import { primaryProvider } from '../ai/router';
+import { primaryChain } from '../ai/router';
 
 /**
  * One rupee ledger for every Sarvam call (sarvam.ts asks it before a call and tells it the cost after).
@@ -14,10 +14,12 @@ import { primaryProvider } from '../ai/router';
  *    Calls priced by length (speech, translation) are refused when their estimated cost would cross the line.
  *  - One warning per day at 50% and at 80% of the cap: "sarvam spend 50% of daily cap" / "... 80% ...".
  *
- * Every row names its provider ('sarvam', or the fallback provider's name, e.g. 'google'). The Sarvam cap and shares
- * count Sarvam rows only. Any other provider has one daily cap of its own, <PROVIDER>_DAILY_CAP_INR (for Google
- * GOOGLE_DAILY_CAP_INR, default ₹400), and its own pause switch <PROVIDER>_PAUSED=true; feature shares do not apply.
- * Calls that do not name a provider are checked against the provider that answers first under AI_ROUTE.
+ * Every row names its provider ('sarvam', or the fallback provider's name, e.g. 'google', 'azure'). The Sarvam cap and
+ * shares count Sarvam rows only. Any other provider has one daily cap of its own, <PROVIDER>_DAILY_CAP_INR (Google
+ * GOOGLE_DAILY_CAP_INR, default ₹400; Azure AZURE_DAILY_CAP_INR, default ₹300), and its own pause switch
+ * <PROVIDER>_PAUSED=true; feature shares do not apply. Calls that do not name a provider are checked against the
+ * provider that answers first under AI_ROUTE; when that is a chain (Google, then Azure), against each in turn, passing
+ * when any of them has room.
  *
  * Today's totals are cached for a few seconds (SARVAM_BUDGET_CACHE_MS, default 5000) so a burst of calls does not
  * read the table every time; this process's own spend is added to the cache at once.
@@ -92,6 +94,8 @@ export type BudgetConfig = { paused: boolean; capInr: number; shares: Record<Fea
 export const SARVAM = 'sarvam';
 /** Default daily cap (₹) of a provider other than Sarvam. */
 export const DEFAULT_OTHER_CAP_INR = 400;
+/** Providers whose default daily cap (₹) differs from DEFAULT_OTHER_CAP_INR. */
+export const DEFAULT_CAPS_INR: Record<string, number> = { azure: 300 };
 
 const positive = (raw: string | undefined, fallback: number) => {
     const n = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
@@ -108,7 +112,7 @@ export function readBudgetConfig(env: NodeJS.ProcessEnv = process.env): BudgetCo
 export function budgetFor(provider: string, env: NodeJS.ProcessEnv = process.env): BudgetConfig {
     if (provider === SARVAM) return readBudgetConfig(env);
     const p = provider.toUpperCase();
-    const capInr = positive(env[`${p}_DAILY_CAP_INR`], DEFAULT_OTHER_CAP_INR);
+    const capInr = positive(env[`${p}_DAILY_CAP_INR`], DEFAULT_CAPS_INR[provider] ?? DEFAULT_OTHER_CAP_INR);
     const shares = {} as Record<Feature, number>;
     for (const f of FEATURES) shares[f] = capInr;
     return { paused: env[`${p}_PAUSED`] === 'true', capInr, shares };
@@ -239,14 +243,26 @@ export class SarvamLedger {
         return (all[provider] ??= empty());
     }
 
-    /** The provider a call that names none is checked against: the one answering first under AI_ROUTE. */
-    private providerOf(provider?: string) {
-        return provider || primaryProvider(this.env());
+    /**
+     * Throws BudgetError when a call of `feature` costing about `estimateInr` may not run now. A call that names no
+     * provider is checked against the providers answering first under AI_ROUTE: it may run when any of them may
+     * (the first refusal is thrown when none may).
+     */
+    async ensure(feature: Feature, estimateInr = 0, provider?: string): Promise<void> {
+        if (provider) return this.ensureOne(feature, estimateInr, provider);
+        let first: unknown = null;
+        for (const p of primaryChain(this.env())) {
+            try {
+                return await this.ensureOne(feature, estimateInr, p);
+            } catch (e) {
+                if (!(e instanceof BudgetError)) throw e;
+                first ??= e;
+            }
+        }
+        throw first;
     }
 
-    /** Throws BudgetError when a call of `feature` costing about `estimateInr` may not run now. */
-    async ensure(feature: Feature, estimateInr = 0, provider?: string): Promise<void> {
-        const p = this.providerOf(provider);
+    private async ensureOne(feature: Feature, estimateInr: number, p: string): Promise<void> {
         const cfg = budgetFor(p, this.env());
         // The pause switch needs no totals.
         if (cfg.paused) throw new BudgetError('paused', feature);

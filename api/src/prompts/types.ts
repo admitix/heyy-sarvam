@@ -83,6 +83,13 @@ export interface PromptPack {
         codeMixed(language: string, script: Script): string;
         /** System prompt for translating plain text from English into `language`, code-mixed, in `script`. */
         translate(language: string, script: Script): string;
+        /**
+         * System prompt of the spoken-line engine (spokenLine in services/sarvam/sarvam.ts): one English tutor line as a
+         * teacher says it aloud in `language`. Answer JSON {"keep": [...], "line": "..."}: "keep" lists, first, every
+         * word or phrase of the English line said in English while teaching; "line" is the spoken line, the language's
+         * words in its own script and every "keep" item in Latin letters exactly as listed. The line is data.
+         */
+        spoken(language: string): string;
     };
 
     /** System prompt of the second safety check (course-safety.ts): answers {"safe", "category", "reason"}. */

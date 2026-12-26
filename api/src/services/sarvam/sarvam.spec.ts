@@ -225,3 +225,120 @@ describe('ledger providers', () => {
         expect(budgetFor('sarvam', {}).capInr).toBe(60);
     });
 });
+
+/* ── Voices and spoken lines ────────────────────────────────────────── */
+import { type GenerateOpts, LANGUAGES, checkSpoken, speak, spokenLine, spokenProblems, voiceId } from './sarvam';
+
+describe('voices', () => {
+    const saved = process.env.AI_ROUTE;
+    afterEach(() => {
+        registerFallback(null);
+        if (saved === undefined) delete process.env.AI_ROUTE;
+        else process.env.AI_ROUTE = saved;
+    });
+    const google = {
+        name: 'google',
+        voice: (l: string) => `${l}-Chirp3-HD-Kore`,
+        speak: async (text: string) => ({ mp3: Buffer.from('mp3'), chars: text.length }),
+    } as unknown as AiFallback;
+
+    it('names the voice of the route: Bulbul on sarvam, the fallback voice on fallback', () => {
+        registerFallback(google);
+        process.env.AI_ROUTE = 'sarvam';
+        expect(voiceId('mr-IN')).toBe('sarvam:bulbul:v4-flash:ritu_mr_narration');
+        process.env.AI_ROUTE = 'fallback';
+        expect(voiceId('mr-IN')).toBe('google:mr-IN-Chirp3-HD-Kore');
+        expect(voiceId('xx')).toBe('google:en-IN-Chirp3-HD-Kore');
+        registerFallback({ name: 'other' } as AiFallback);
+        expect(voiceId('mr-IN')).toBe('other:default');
+        registerFallback(null);
+        expect(voiceId('mr-IN')).toBe('sarvam:bulbul:v4-flash:ritu_mr_narration');
+    });
+
+    it('reports the voice that actually spoke', async () => {
+        registerFallback(google);
+        process.env.AI_ROUTE = 'fallback';
+        await expect(speak('नमस्कार', 'mr-IN', 'voice')).resolves.toMatchObject({ voice: 'google:mr-IN-Chirp3-HD-Kore', chars: 7 });
+    });
+
+    it('gives every language a persona of its own language tag (Odia personas are _or_)', () => {
+        const tag: Record<string, string> = { 'od-IN': 'or' };
+        for (const l of LANGUAGES) {
+            if (!l.voice.includes('_')) continue;
+            expect(l.voice.split('_')[1]).toBe(tag[l.code] ?? l.code.slice(0, 2));
+        }
+        expect(LANGUAGES.map((l) => l.voice)).not.toEqual(expect.arrayContaining(['gokul_ta_narration']));
+        expect(LANGUAGES.map((l) => l.voice)).not.toEqual(expect.arrayContaining(['harpreet_pa_narration']));
+    });
+});
+
+describe('spoken lines', () => {
+    const usage = { input: 10, output: 5, cached: 0, thoughts: 0 };
+    const answer = (data: unknown) => ({ data, usage, model: 'test-model' });
+    const english = 'When analyzing a combined expression like three n squared, the n squared term dictates behavior at scale.';
+    const good = {
+        keep: ['analyze', 'combined expression', 'three n squared', 'n squared term', 'behavior', 'scale'],
+        line: 'three n squared सारखं combined expression analyze करताना, scale वर behavior पूर्णपणे n squared termच ठरवतो.',
+    };
+
+    it('finds kept terms case-insensitively at a word start, with endings joined', () => {
+        const a = checkSpoken({ keep: ['Term', 'Scale', 'graph', 'scale', ''], line: 'हा termचा scale वेगळा आहे, Graphs बघा.' });
+        expect(a.keep).toEqual(['Term', 'Scale', 'graph']);
+        expect(a.missing).toEqual([]);
+        expect(a.native).toBeGreaterThan(0);
+        expect(checkSpoken({ keep: ['combined expression', 'exponent'], line: 'combined expression चा घातांक' }).missing).toEqual(['exponent']);
+        // A kept term inside another word does not count.
+        expect(checkSpoken({ keep: ['term'], line: 'determine करा' }).missing).toEqual(['term']);
+    });
+
+    it('names the problems of a failing attempt', () => {
+        expect(spokenProblems(checkSpoken({ keep: [], line: '' }), 'Marathi')).toEqual(['The line was empty.']);
+        expect(spokenProblems(checkSpoken({ keep: ['coefficient'], line: 'गुणांक महत्त्वाचा नाही' }), 'Marathi')[0]).toContain('"coefficient"');
+        expect(spokenProblems(checkSpoken({ keep: [], line: 'yacha coefficient mahatvacha nahi' }), 'Marathi')[0]).toContain('no Marathi words');
+        expect(spokenProblems(checkSpoken(good), 'Marathi')).toEqual([]);
+        expect(spokenProblems(checkSpoken({ keep: 'x', line: 42 }), 'Marathi')).toEqual(['The line was empty.']);
+    });
+
+    it('returns a passing line after one call', async () => {
+        const ask = jest.fn(async (_o: GenerateOpts) => answer(good));
+        const r = await spokenLine(english, 'mr-IN', { feature: 'voice', ask });
+        expect(ask).toHaveBeenCalledTimes(1);
+        expect(r).toMatchObject({ line: good.line, missing: [], retried: false, model: 'test-model' });
+        expect(ask.mock.calls[0][0]).toMatchObject({ tier: 'fast', feature: 'voice' });
+    });
+
+    it('asks once more naming the missing terms, and keeps the better attempt', async () => {
+        const bad = { keep: good.keep, line: 'तीन n वर्ग सारख्या संयुक्त अभिव्यक्तीचे विश्लेषण करताना scale वर behavior ठरते.' };
+        const ask = jest.fn().mockResolvedValueOnce(answer(bad)).mockResolvedValueOnce(answer(good));
+        const r = await spokenLine(english, 'mr-IN', { feature: 'voice', ask });
+        expect(ask).toHaveBeenCalledTimes(2);
+        const retry = ask.mock.calls[1][0].messages;
+        expect(retry).toHaveLength(3);
+        expect(retry[2].content).toContain('"combined expression"');
+        expect(retry[2].content).toContain('"n squared term"');
+        expect(r).toMatchObject({ line: good.line, missing: [], retried: true });
+        expect(r.usage.input).toBe(20);
+    });
+
+    it('keeps the first attempt when the retry is worse or fails', async () => {
+        const one = { keep: ['coefficient', 'exponent'], line: 'coefficient पेक्षा घातांक महत्त्वाचा.' };
+        const worse = { keep: ['coefficient', 'exponent'], line: 'गुणांक पेक्षा घातांक महत्त्वाचा.' };
+        let ask = jest.fn().mockResolvedValueOnce(answer(one)).mockResolvedValueOnce(answer(worse));
+        await expect(spokenLine('The exponent matters more than the coefficient.', 'mr-IN', { feature: 'voice', ask })).resolves.toMatchObject({
+            line: one.line,
+            missing: ['exponent'],
+            retried: true,
+        });
+        ask = jest.fn().mockResolvedValueOnce(answer(one)).mockRejectedValueOnce(new Error('down'));
+        await expect(spokenLine('The exponent matters more than the coefficient.', 'mr-IN', { feature: 'voice', ask })).resolves.toMatchObject({ line: one.line });
+    });
+
+    it('fails when no attempt has a line, and leaves English alone', async () => {
+        const ask = jest.fn(async () => answer({ keep: [], line: '' }));
+        await expect(spokenLine(english, 'hi-IN', { feature: 'voice', ask })).rejects.toThrow('empty');
+        expect(ask).toHaveBeenCalledTimes(2);
+        const none = jest.fn();
+        await expect(spokenLine(english, 'en-IN', { feature: 'voice', ask: none })).resolves.toMatchObject({ line: english, retried: false });
+        expect(none).not.toHaveBeenCalled();
+    });
+});

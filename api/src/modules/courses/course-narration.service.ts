@@ -3,7 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
 import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
-import { LANGUAGES, isLanguage, languageOf, speak, translate, translateUsd, ttsUsd } from '../../services/sarvam/sarvam';
+import { LANGUAGES, chatUsd, isLanguage, languageOf, speak, spokenLine, ttsUsd, voiceId } from '../../services/sarvam/sarvam';
 import { AudioStore } from '../coach_clarify/audio-store';
 import { readClarifyConfig } from '../coach_clarify/clarify.config';
 import { UsageLimits } from '../access/usage-limits';
@@ -13,9 +13,11 @@ const log = createContextLogger('CourseNarration');
 
 /**
  * Narration for generated lessons' tutor plans, made on demand: a line is spoken the first time a learner plays it,
- * in their language, then stored for everyone (clips are immutable: the name is a hash of the language and the
- * words). Nothing is recorded ahead of time. For a language other than English the line is first put into that
- * language with Sarvam Translate, then spoken by Bulbul in the voice chosen for the language.
+ * in their language, then stored for everyone (clips are immutable: the name is a hash of the language, the voice,
+ * the narration engine and the words, see clipKey). Nothing is recorded ahead of time. For a language other than
+ * English the line is first said the way a teacher says it in that language (spokenLine: everyday words in the
+ * language, technical words in English), then spoken in the language's one voice (Bulbul, or the fallback's voice
+ * under AI_ROUTE=fallback).
  *
  * Only lines that are in the lesson's stored plan can be spoken, so the endpoint cannot be used to synthesise
  * arbitrary text; the cost of a lesson is bounded by its plan. A new clip needs a signed-in learner (60 a day,
@@ -25,9 +27,18 @@ export type VoiceId = (typeof LANGUAGES)[number]['code'];
 export const isVoice = (v: string): v is VoiceId => isLanguage(v);
 const WPM = 150;
 
-/** Language + words. */
-export const clipKey = (lang: string, text: string) =>
-    createHash('sha256').update(`${lang}\n${text.trim()}`).digest('hex').slice(0, 16);
+/**
+ * Bumped when the spoken words or the voice change for every clip, so old clips are made again on demand.
+ * 2: spoken-line engine instead of plain translation, and the voice in the clip name.
+ */
+export const NARRATION_ENGINE = 2;
+
+/**
+ * A clip's name: language, voice (voiceId: provider, model and speaker under the current route), narration engine
+ * and words. A clip made in another voice or by an older engine never matches, so a lesson never mixes two voices.
+ */
+export const clipKey = (lang: string, text: string, voice: string = voiceId(lang)) =>
+    createHash('sha256').update(`${lang}\n${voice}\n${NARRATION_ENGINE}\n${text.trim()}`).digest('hex').slice(0, 16);
 const storeId = (lessonId: string, v: VoiceId) => `cn-${lessonId}-${v.toLowerCase()}`;
 
 /** Rough length of a clip before it exists, so the tutor can schedule the board. */
@@ -78,10 +89,11 @@ export class CourseNarrationService {
      */
     async attach(plan: TutorPlan, lessonId: string, apiBase: string, lang: string) {
         const v: VoiceId = isVoice(lang) ? lang : 'en-IN';
+        const voice = voiceId(v);
         const have = await this.recorded(lessonId, v);
         const store = this.store();
         const src = (text: string) => {
-            const key = clipKey(v, text);
+            const key = clipKey(v, text, voice);
             const got = have.get(key);
             return got
                 ? { src: store.url(storeId(lessonId, v), `${key}.mp3`), ms: got.ms }
@@ -90,7 +102,7 @@ export class CourseNarrationService {
         const name = languageOf(v);
         return {
             ...plan,
-            voice: `bulbul:${name.voice}`,
+            voice,
             voiceIn: false,
             language: v,
             voiceNames: { us: { name: name.native, country: name.name }, in: { name: name.native, country: name.name } },
@@ -115,7 +127,8 @@ export class CourseNarrationService {
     async clip(lessonId: string, v: VoiceId, key: string, maker: string | null): Promise<Buffer | null | 'signin'> {
         const { plan, courseId } = await this.planOf(lessonId);
         if (!plan) return null;
-        const line = planLines(plan).find((l) => clipKey(v, l.text) === key);
+        const voice = voiceId(v);
+        const line = planLines(plan).find((l) => clipKey(v, l.text, voice) === key);
         if (!line) return null;
         const store = this.store();
         const id = storeId(lessonId, v);
@@ -136,7 +149,7 @@ export class CourseNarrationService {
         if (!p) {
             if (!maker) return 'signin';
             const used = await this.limits.take('clip', maker);
-            p = this.record(lessonId, courseId, v, key, line.text)
+            p = this.record(lessonId, courseId, v, key, voice, line.text)
                 .catch(async (err) => {
                     await this.limits.release(used);
                     throw err;
@@ -147,16 +160,21 @@ export class CourseNarrationService {
         return (await p).mp3;
     }
 
-    private async record(lessonId: string, courseId: string, v: VoiceId, key: string, text: string) {
+    private async record(lessonId: string, courseId: string, v: VoiceId, wanted: string, voice: string, text: string) {
         const t0 = Date.now();
         const signal = AbortSignal.timeout(90_000);
-        // The line is put into the language, code-mixed, then spoken. Only the voice is heard, never the text, so it is
-        // written in the native script, which every voice reads best.
-        const spoken = v === 'en-IN' ? text : await translate(text, v, { signal, feature: 'voice', script: 'native' });
-        const { mp3, chars } = await speak(spoken, v, 'voice', signal);
+        // The line is said as a teacher says it in the language, then spoken. Only the voice is heard, never the text:
+        // the language's words are in its own script and the English terms in Latin letters, as the voices read best.
+        const said = v === 'en-IN' ? null : await spokenLine(text, v, { signal, feature: 'voice' });
+        const spoken = said?.line ?? text;
+        const { mp3, chars, voice: spokeIn } = await speak(spoken, v, 'voice', signal);
+        // Another voice answered (Sarvam failed on the sarvam route): the clip is played now and stored under that
+        // voice's name, never under the requested one, so this lesson's stored clips stay in one voice.
+        const key = spokeIn === voice ? wanted : clipKey(v, text, spokeIn);
+        if (key !== wanted) log.warn('narration made in another voice', { lessonId, language: v, wanted: voice, got: spokeIn });
         const ms = estimateMs(spoken);
         await this.store().put(storeId(lessonId, v), `${key}.mp3`, mp3);
-        const usd = ttsUsd(chars, languageOf(v).tts) + (v === 'en-IN' ? 0 : translateUsd(text.length));
+        const usd = ttsUsd(chars, languageOf(v).tts) + (said?.model ? chatUsd(said.usage, said.model) : 0);
         await this.db.query(
             `INSERT INTO course_narration (lesson_id, voice, clip, ms, chars, cost_usd) VALUES ($1,$2,$3,$4,$5,$6)
              ON CONFLICT (lesson_id, voice, clip) DO UPDATE SET ms = EXCLUDED.ms`,
@@ -167,6 +185,7 @@ export class CourseNarrationService {
         log.info('narration made', {
             lessonId,
             language: v,
+            voice: spokeIn,
             chars,
             kb: Math.round(mp3.length / 1024),
             usd: Number(usd.toFixed(5)),

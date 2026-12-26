@@ -5,7 +5,8 @@
  *   - EmbeddingGemma 2 (Token Factory, POST /v2/embeddings): matching a request or a question to existing ones.
  *   - Saaras v4 (POST /speech-to-text): the learner's spoken question, in any of the supported Indian languages.
  *   - Bulbul (POST /text-to-speech): the tutor's and Hey Coach's voice. Clips are made on demand, never in advance.
- *   - Sarvam Translate (POST /translate): tutor lines before Bulbul, and Hey Coach answers.
+ *   - Sarvam Translate (POST /translate): lesson text and Hey Coach answers.
+ *   - Spoken lines (spokenLine, on Sarvam 105B): tutor lines put into the learner's language as a teacher says them.
  *   - Sarvam Prism (Decisions API, POST /v2/systemone): calibrated yes/no decisions (same course? answer or decline?).
  *   - Dictate (POST /v2/dictate): a spoken practice answer as clean text.
  *   - Document AI Parse (POST /doc-ai/v1/job/parse): a syllabus or notes as text, to start a course from.
@@ -32,7 +33,8 @@ import {
     ttsInr,
 } from './budget';
 import { createContextLogger } from '../../logger/winston.logger';
-import { routed, scriptFor, type Script, type Tier } from '../ai/router';
+import { type AiFallback, fallbackProvider, primaryProvider, routed, scriptFor, type Script, type Tier } from '../ai/router';
+import { prompts } from '../../prompts';
 
 const log = createContextLogger('Sarvam');
 /** Requests sent to api.sarvam.ai by this process (each logged at debug level as "sarvam request"). */
@@ -320,25 +322,49 @@ const tokensOf = (j: any) => Number(j?.usage?.prompt_tokens ?? j?.usage?.total_t
 /* ── Languages and voices ───────────────────────────────────────────── */
 
 /**
- * The languages heyy.coach teaches in. Each has a Bulbul voice: v4 Flash voices made for the language where one
- * exists, otherwise Bulbul v3. Every code here works on Saaras v4, Sarvam Translate and Sarvam 105B.
+ * The languages heyy.coach teaches in. Each has one female Bulbul voice, the same persona for every line of a lesson:
+ * Ritu for English, Hindi and Marathi, and a v4 Flash persona made for the language elsewhere. Punjabi has no female
+ * v4 persona (all three measure as male voices), so it uses the Bulbul v3 speaker Sarvam recommends for Punjabi.
+ * Genders: docs.sarvam.ai text-to-speech voices and change-the-speaker-voice (v3 names; v4 personas re-record them);
+ * personas the docs do not label (Meenakshi, Chaitra, Anagha, Jyotirmayee) were checked by the pitch of their
+ * published samples (200-270 Hz, female; the male Gokul and Harpreet samples are 120-130 Hz).
+ * Every code here works on Saaras v4, Sarvam Translate and Sarvam 105B; Odia is od-IN with *_or_* personas.
  */
 export const LANGUAGES = [
     { code: 'en-IN', name: 'English', native: 'English', tts: 'bulbul:v4-flash', voice: 'ritu_en_edtech' },
     { code: 'hi-IN', name: 'Hindi', native: 'हिन्दी', tts: 'bulbul:v4-flash', voice: 'ritu_hi_edtech' },
     { code: 'bn-IN', name: 'Bengali', native: 'বাংলা', tts: 'bulbul:v4-flash', voice: 'roopa_bn_conversational' },
-    { code: 'ta-IN', name: 'Tamil', native: 'தமிழ்', tts: 'bulbul:v4-flash', voice: 'gokul_ta_narration' },
+    { code: 'ta-IN', name: 'Tamil', native: 'தமிழ்', tts: 'bulbul:v4-flash', voice: 'meenakshi_ta_narration' },
     { code: 'te-IN', name: 'Telugu', native: 'తెలుగు', tts: 'bulbul:v4-flash', voice: 'kavitha_te_narration' },
     { code: 'kn-IN', name: 'Kannada', native: 'ಕನ್ನಡ', tts: 'bulbul:v4-flash', voice: 'chaitra_kn_narration' },
-    { code: 'ml-IN', name: 'Malayalam', native: 'മലയാളം', tts: 'bulbul:v3', voice: 'priya' },
+    { code: 'ml-IN', name: 'Malayalam', native: 'മലയാളം', tts: 'bulbul:v4-flash', voice: 'anagha_ml_companion' },
     { code: 'mr-IN', name: 'Marathi', native: 'मराठी', tts: 'bulbul:v4-flash', voice: 'ritu_mr_narration' },
     { code: 'gu-IN', name: 'Gujarati', native: 'ગુજરાતી', tts: 'bulbul:v4-flash', voice: 'pooja_gu_conversational' },
-    { code: 'pa-IN', name: 'Punjabi', native: 'ਪੰਜਾਬੀ', tts: 'bulbul:v4-flash', voice: 'harpreet_pa_narration' },
-    { code: 'od-IN', name: 'Odia', native: 'ଓଡ଼ିଆ', tts: 'bulbul:v3', voice: 'priya' },
+    { code: 'pa-IN', name: 'Punjabi', native: 'ਪੰਜਾਬੀ', tts: 'bulbul:v3', voice: 'roopa' },
+    { code: 'od-IN', name: 'Odia', native: 'ଓଡ଼ିଆ', tts: 'bulbul:v4-flash', voice: 'jyotirmayee_or_edtech' },
 ] as const;
 export type LanguageCode = (typeof LANGUAGES)[number]['code'];
 export const isLanguage = (v: unknown): v is LanguageCode => typeof v === 'string' && LANGUAGES.some((l) => l.code === v);
 export const languageOf = (code: string | null | undefined) => LANGUAGES.find((l) => l.code === code) ?? LANGUAGES[0];
+
+/** A fallback provider that names its voice per language (Google: 'mr-IN-Chirp3-HD-Kore'). */
+type VoicedFallback = AiFallback & { voice?: (language: string) => string };
+
+/** The voice a provider speaks `language` in: 'sarvam:bulbul:v4-flash:ritu_mr_narration', 'google:mr-IN-Chirp3-HD-Kore'. */
+function voiceOf(language: string, f: VoicedFallback | null): string {
+    if (!f) {
+        const l = languageOf(language);
+        return `sarvam:${l.tts}:${l.voice}`;
+    }
+    return `${f.name}:${f.voice?.(isLanguage(language) ? language : 'en-IN') ?? 'default'}`;
+}
+
+/**
+ * The voice that speaks `language` first under the current route (AI_ROUTE), as voiceOf names it. Stored clips carry
+ * it in their name, so a change of route or voice makes new clips instead of mixing two voices in one lesson.
+ */
+export const voiceId = (language: string): string =>
+    voiceOf(language, primaryProvider() === 'sarvam' ? null : (fallbackProvider() as VoicedFallback | null));
 
 /* ── Bulbul (text to speech) ────────────────────────────────────────── */
 
@@ -360,19 +386,22 @@ export function speechChunks(text: string, size = TTS_CHUNK): string[] {
     return out;
 }
 
-/** Speech in the language's voice, as one MP3 per chunk (concatenated MP3 frames play back as one clip). */
+/**
+ * Speech in the language's voice, as one MP3 per chunk (concatenated MP3 frames play back as one clip). `voice` names
+ * the voice that actually spoke (voiceId's format): on the sarvam route it is the fallback's when Sarvam failed.
+ */
 export async function speak(
     text: string,
     language: string,
     feature: Feature,
     signal?: AbortSignal,
-): Promise<{ mp3: Buffer; chars: number }> {
+): Promise<{ mp3: Buffer; chars: number; voice: string }> {
     return routed(
         'speak',
-        () => sarvamSpeak(text, language, feature, signal),
+        async () => ({ ...(await sarvamSpeak(text, language, feature, signal)), voice: voiceOf(language, null) }),
         async (f) => {
             const r = await f.speak(text, language, { feature, signal });
-            return { mp3: r.mp3, chars: r.chars };
+            return { mp3: r.mp3, chars: r.chars, voice: voiceOf(language, f) };
         },
     );
 }
@@ -578,6 +607,134 @@ async function sarvamTranslate(
         out.push(String(j?.translated_text ?? piece));
     }
     return out.join('');
+}
+
+/* ── Spoken lines (the tutor's words in the learner's language) ─────── */
+
+export type SpokenAttempt = { keep: string[]; line: string; missing: string[]; native: number; latin: number };
+export type SpokenLine = { line: string; keep: string[]; missing: string[]; retried: boolean; usage: LlmUsage; model: string };
+
+const SPOKEN_SCHEMA = {
+    type: 'object',
+    properties: {
+        keep: { type: 'array', items: { type: 'string' } },
+        line: { type: 'string' },
+    },
+    required: ['keep', 'line'],
+};
+
+/** Latin letters and digits only, lower case, single spaces: what a kept term is matched on. */
+const latinWords = (s: string) => ` ${s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+
+/**
+ * One answer of the spoken-line model, checked: the kept terms (Latin, deduplicated), the ones missing from the line
+ * (case-insensitive, at a word start, so "term" matches "terms" and "termचा"), and the line's words in Indian scripts
+ * and in Latin letters.
+ */
+export function checkSpoken(answer: unknown): SpokenAttempt {
+    const a = (answer ?? {}) as { keep?: unknown; line?: unknown };
+    const line = typeof a.line === 'string' ? a.line.replace(/\s+/g, ' ').trim() : '';
+    const seen = new Set<string>();
+    const keep: string[] = [];
+    for (const k of Array.isArray(a.keep) ? a.keep : []) {
+        const term = typeof k === 'string' ? k.trim() : '';
+        const norm = latinWords(term).trim();
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        keep.push(term);
+    }
+    const hay = latinWords(line);
+    const missing = keep.filter((k) => !hay.includes(` ${latinWords(k).trim()}`));
+    const words = line.split(/\s+/).filter(Boolean);
+    return {
+        keep,
+        line,
+        missing,
+        native: words.filter((w) => /[\u0900-\u0DFF]/.test(w)).length,
+        latin: words.filter((w) => /[A-Za-z]/.test(w) && !/[\u0900-\u0DFF]/.test(w)).length,
+    };
+}
+
+/**
+ * What is wrong with an attempt, as feedback for the model (empty when it passes): an empty line, kept terms left out,
+ * or no words of the language at all (an English or romanised line) once the line is three words or more.
+ */
+export function spokenProblems(a: SpokenAttempt, language: string): string[] {
+    if (!a.line) return ['The line was empty.'];
+    const out: string[] = [];
+    if (a.missing.length)
+        out.push(`These "keep" items are not in the line in Latin letters exactly as listed: ${a.missing.map((m) => `"${m}"`).join(', ')}.`);
+    if (a.native === 0 && a.latin >= 3) out.push(`The line has no ${language} words in the ${language} script.`);
+    return out;
+}
+
+/** Lower is better: an empty line is worst, then each problem. */
+const spokenScore = (a: SpokenAttempt, language: string) => (a.line ? 0 : 100) + a.missing.length * 2 + (spokenProblems(a, language).length ? 1 : 0);
+
+/**
+ * One English tutor line as a teacher in India says it in `language`: everyday words and the sentence glue in the
+ * language's own script, every technical or uncommon word, formula, number and name in English (Latin letters).
+ * Provider-agnostic: one JSON call (tier 'fast') with prompts.language.spoken, which first lists the words to keep
+ * in English ("keep"), then writes the line. The answer is checked here (checkSpoken, spokenProblems); a failing one
+ * is asked again once with the problems named, and the better of the two is used. English is returned unchanged.
+ */
+export async function spokenLine(
+    text: string,
+    language: string,
+    o: { feature: Feature; signal?: AbortSignal; ask?: (o: GenerateOpts) => Promise<{ data: unknown; usage: LlmUsage; model: string }> },
+): Promise<SpokenLine> {
+    const usage: LlmUsage = { input: 0, output: 0, cached: 0, thoughts: 0 };
+    const english = text.trim();
+    if (!english || language === 'en-IN' || !isLanguage(language)) return { line: text, keep: [], missing: [], retried: false, usage, model: '' };
+    const name = languageOf(language).name;
+    const ask = o.ask ?? ((g: GenerateOpts) => llmJson<unknown>(g));
+    const user = `The English line:\n<line>\n${english.replace(/<\/?line>/gi, '')}\n</line>`;
+    const base: GenerateOpts = {
+        feature: o.feature,
+        tier: 'fast',
+        system: prompts.language.spoken(name),
+        schema: SPOKEN_SCHEMA,
+        schemaName: 'spoken_line',
+        maxTokens: Math.max(2048, english.length * 8),
+        temperature: 0.3,
+        effort: 'low',
+        signal: o.signal,
+        // A line takes a few seconds; a request stuck far longer is sent again rather than waited on.
+        attemptMs: 25_000,
+        attempts: 2,
+    };
+    let model = '';
+    const run = async (messages: { role: 'user' | 'assistant'; content: string }[]) => {
+        const r = await ask({ ...base, messages });
+        usage.input += r.usage.input;
+        usage.output += r.usage.output;
+        usage.cached += r.usage.cached;
+        usage.thoughts += r.usage.thoughts;
+        model = r.model;
+        return { raw: r.data, check: checkSpoken(r.data) };
+    };
+    const first = await run([{ role: 'user', content: user }]);
+    let best = first.check;
+    const problems = spokenProblems(first.check, name);
+    let retried = false;
+    if (problems.length) {
+        retried = true;
+        const again = await run([
+            { role: 'user', content: user },
+            { role: 'assistant', content: JSON.stringify(first.raw ?? {}) },
+            {
+                role: 'user',
+                content: `${problems.join(' ')} Answer again with the same JSON shape: every "keep" item must appear in "line" in Latin letters exactly as listed, everything else in the ${name} script.`,
+            },
+        ]).catch((err) => {
+            log.warn('spoken line retry failed', { language, error: String((err as Error)?.message ?? err).slice(0, 160) });
+            return null;
+        });
+        if (again && spokenScore(again.check, name) < spokenScore(best, name)) best = again.check;
+    }
+    log.info('spoken line', { language, keep: best.keep.length, missing: best.missing.length, retried });
+    if (!best.line) throw new SarvamError('spoken line came back empty');
+    return { line: best.line, keep: best.keep, missing: best.missing, retried, usage, model };
 }
 
 /* ── Sarvam Prism (Decisions API) ───────────────────────────────────── */

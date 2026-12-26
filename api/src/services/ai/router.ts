@@ -62,6 +62,13 @@ export type Verdict = { safe: boolean; category: string; reason: string; model: 
 export interface AiFallback {
     /** The provider's name, written to the ledger with every cost ('google', 'azure'). */
     readonly name: string;
+    /** The voice this provider speaks a language in (e.g. 'mr-IN-Chirp3-HD-Kore'), so clips are named by the voice. */
+    voice?(language: string): string;
+    /**
+     * When the fallback is itself a chain of providers (Google, then Azure), their names in the order they are tried.
+     * Omitted for a single provider.
+     */
+    readonly chain?: readonly string[];
     /** The embedding model, so stored vectors can be checked against it. */
     readonly embedModel: string;
     /** Text, or JSON when `schema` (strict) or `json` is set; the caller parses and repairs JSON. */
@@ -130,13 +137,23 @@ export function primaryProvider(env: NodeJS.ProcessEnv = process.env): string {
     return f ? f.name : 'sarvam';
 }
 
+/**
+ * The providers that may answer first under the current route, in order: ['sarvam'], or the fallback's chain (e.g.
+ * ['google', 'azure']). A ledger check that names no provider passes when any of them has budget left.
+ */
+export function primaryChain(env: NodeJS.ProcessEnv = process.env): string[] {
+    const f = routeOf(env) === 'fallback' ? fallbackProvider() : null;
+    return f ? [...(f.chain?.length ? f.chain : [f.name])] : ['sarvam'];
+}
+
 /** Logs the active route once, at startup. */
 export function logRoute(env: NodeJS.ProcessEnv = process.env): void {
     const f = fallbackProvider();
     const route = routeOf(env);
+    const names = f ? (f.chain?.length ? f.chain : [f.name]).join(', then ') : '';
     if (!f) log.info(`AI route: sarvam only (AI_ROUTE=${route}, no fallback provider registered).`);
-    else if (route === 'fallback') log.info(`AI route: fallback, every call goes to ${f.name}.`);
-    else log.info(`AI route: sarvam first, ${f.name} on provider errors.`);
+    else if (route === 'fallback') log.info(`AI route: fallback, every call goes to ${names}.`);
+    else log.info(`AI route: sarvam first, ${names} on provider errors.`);
 }
 
 /* ── Routing ────────────────────────────────────────────────────────── */
