@@ -35,7 +35,7 @@ export async function Nav({ active }: { active?: SiteArea }) {
       <header className="pointer-events-none fixed inset-x-0 top-0 z-50 px-3 pt-3 sm:px-5 sm:pt-4">
         <nav
           aria-label="Primary"
-          className="pointer-events-auto relative mx-auto flex h-14 max-w-6xl items-center justify-between rounded-2xl border border-[var(--lv2-line)] bg-[rgb(var(--lv2-paper-rgb)/0.78)] pl-4 pr-2 shadow-[0_8px_30px_-18px_rgb(var(--lv2-shadow-rgb)/0.35)] backdrop-blur-xl"
+          className="pointer-events-auto relative mx-auto flex h-14 max-w-6xl items-center 2xl:max-w-7xl justify-between rounded-2xl border border-[var(--lv2-line)] bg-[rgb(var(--lv2-paper-rgb)/0.78)] pl-4 pr-2 shadow-[0_8px_30px_-18px_rgb(var(--lv2-shadow-rgb)/0.35)] backdrop-blur-xl"
         >
           <Link
             href="/"

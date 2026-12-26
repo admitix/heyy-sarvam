@@ -476,6 +476,16 @@ html:not([data-lv2-theme="dark"]) .lv2 .text-\[var\(--lv2-ember\)\] {
   .lv2 .heyy-headline {
     font-size: clamp(3.6rem, 6.1vw, 6.4rem);
   }
+  /* The hero fills the first screen (below the floating nav), so a laptop never shows an empty band under it. */
+  .lv2 .heyy-hero-first {
+    min-height: min(calc(100svh - 104px), 1040px);
+  }
+}
+
+@media (min-width: 1536px) {
+  .lv2 .heyy-headline {
+    font-size: clamp(6.4rem, 5.6vw, 7.6rem);
+  }
 }
 
 .lv2 .heyy-hl {

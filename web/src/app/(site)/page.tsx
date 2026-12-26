@@ -86,9 +86,9 @@ export default async function Home() {
         <main id="main" className="heyy">
           {/* ── Hero ── */}
           <section className="px-2 pt-[76px] sm:px-4 sm:pt-[88px]">
-            <div className="heyy-hero relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] px-5 pb-12 pt-10 sm:rounded-[36px] sm:px-10 sm:pb-16 sm:pt-14 lg:px-14 lg:pb-20 lg:pt-16">
+            <div className="heyy-hero heyy-hero-first relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] px-5 pb-12 pt-10 sm:rounded-[36px] sm:px-10 sm:pb-16 sm:pt-14 lg:flex lg:items-center lg:px-14 lg:py-12 2xl:max-w-[1600px] 2xl:px-20">
               <div aria-hidden className="heyy-dots-bg absolute inset-0 opacity-50" />
-              <div className="relative grid items-center gap-8 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-6">
+              <div className="relative grid w-full items-center gap-8 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-6">
                 <div>
                   {(building > 0 || total > 0) && (
                     <Link href="/courses" data-hero-after className="lv2-mono inline-flex items-center gap-2 rounded-full border border-[#0a0a08]/15 bg-[#fffcf2] px-3 py-1.5 text-[11px] uppercase tracking-[0.1em] text-[#2a2924] hover:border-[#0a0a08]">
@@ -104,7 +104,7 @@ export default async function Home() {
                       <span>In your language.</span>
                     </span>
                   </h1>
-                  <p data-hero-after className="mt-6 max-w-xl text-[18px] leading-relaxed text-[#2a2924] sm:text-[20px]">
+                  <p data-hero-after className="mt-6 max-w-xl text-[18px] leading-relaxed text-[#2a2924] sm:text-[20px] 2xl:max-w-2xl 2xl:text-[22px]">
                     Type a subject. We build the course and teach it out loud. You ask doubts and practise every week.
                   </p>
                   <div data-hero-after className="mt-7 max-w-2xl">
@@ -116,7 +116,7 @@ export default async function Home() {
                     </div>
                   </div>
                 </div>
-                <div data-hero-after className="relative mx-auto w-full max-w-[300px] sm:max-w-[420px] lg:max-w-[540px]">
+                <div data-hero-after className="relative mx-auto w-full max-w-[300px] sm:max-w-[420px] lg:max-w-[540px] 2xl:max-w-[660px]">
                   <div data-parallax="-50">
                     <div data-float="7">
                       <Image
@@ -125,7 +125,7 @@ export default async function Home() {
                         width={880}
                         height={880}
                         priority
-                        sizes="(min-width: 1024px) 540px, (min-width: 640px) 420px, 300px"
+                        sizes="(min-width: 1536px) 660px, (min-width: 1024px) 540px, (min-width: 640px) 420px, 300px"
                         className="heyy-objects h-auto w-full"
                       />
                     </div>
@@ -143,7 +143,7 @@ export default async function Home() {
 
           {/* ── A real lesson ── */}
           <section aria-labelledby="lesson-title" className="px-2 py-6 sm:px-4">
-            <div className="relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] bg-[#0a0a08] px-5 py-16 text-[#f3f0e4] sm:rounded-[36px] sm:px-10 lg:px-14 lg:py-24">
+            <div className="relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] 2xl:max-w-[1600px] bg-[#0a0a08] px-5 py-16 text-[#f3f0e4] sm:rounded-[36px] sm:px-10 lg:px-14 lg:py-24">
               <div aria-hidden className="heyy-grid-dark absolute inset-0" />
               <div className="relative grid items-center gap-14 lg:grid-cols-2">
                 <div data-reveal>
@@ -314,7 +314,7 @@ export default async function Home() {
 
           {/* ── Final ask ── */}
           <section className="px-2 pb-16 sm:px-4">
-            <div className="heyy-hero relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] px-5 pb-14 pt-36 text-center sm:rounded-[36px] sm:px-10 md:py-24">
+            <div className="heyy-hero relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] 2xl:max-w-[1600px] px-5 pb-14 pt-36 text-center sm:rounded-[36px] sm:px-10 md:py-24">
               <Image
                 src="/landing/finish-objects.webp"
                 alt=""
