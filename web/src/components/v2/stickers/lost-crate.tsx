@@ -1,3 +1,33 @@
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+
+/**
+ * The shell of the larger illustrations: a 160 × 120 inline SVG,
+ * `size` wide. Decorative (aria-hidden) unless it has a `title`. Ink is currentColor; fills are --lv2-* variables, so
+ * light and dark need nothing extra.
+ */
+type IllustrationProps = { size?: number; className?: string; title?: string };
+
+function Illustration({ size = 160, className, title, children }: IllustrationProps & { children: ReactNode }) {
+  return (
+    <svg
+      width={size}
+      height={Math.round((size * 3) / 4)}
+      viewBox="0 0 160 120"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={cn("shrink-0 overflow-visible text-[var(--lv2-ink)]", className)}
+      {...(title ? { role: "img", "aria-label": title } : { "aria-hidden": true })}
+    >
+      {title && <title>{title}</title>}
+      {children}
+    </svg>
+  );
+}
+
 /**
  * The 404: a lost shipment. A freight crate with an ember band and a stencil, with a
  * "?" luggage tag on a string. On load the crate lands (a springy drop, its shadow spreading), the tag swings and
@@ -5,7 +35,6 @@
  * JS for it: the root not-found boundary is preloaded with every page, and Motion here would ship on all of them.
  * Transforms and opacity only; reduced motion lands it at once (the global rule) with no float.
  */
-import { Illustration, type IllustrationProps } from "./illustration";
 
 export function LostCrate(p: IllustrationProps) {
   return (

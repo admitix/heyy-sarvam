@@ -7,7 +7,7 @@ import { AccountButton } from "./account";
 import { requestLang } from "@/lib/lang-server";
 import { Wordmark } from "./logo";
 import { NavMenu } from "./nav-menu";
-import { ThemeToggle } from "./theme-toggle";
+import { ThemeToggle } from "./theme";
 
 /** The site's sections, for the header's current-page mark. */
 export type SiteArea =

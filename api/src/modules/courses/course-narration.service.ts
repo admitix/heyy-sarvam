@@ -7,7 +7,7 @@ import { LANGUAGES, isLanguage, languageOf, speak, translate, translateUsd, ttsU
 import { AudioStore } from '../coach_clarify/audio-store';
 import { readClarifyConfig } from '../coach_clarify/clarify.config';
 import { CourseSpendService } from './course-spend.service';
-import { type TutorPlan, planLines } from '../../core/courses/course-tutor';
+import { type TutorPlan, planLines } from './course-tutor';
 
 const log = createContextLogger('CourseNarration');
 

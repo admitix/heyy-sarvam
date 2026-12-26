@@ -12,10 +12,10 @@ import {
     reviewLesson,
     tidyLesson,
     writeLesson,
-} from '../../core/courses/course-ai';
+} from './course-ai';
 import { CourseSpendService } from './course-spend.service';
-import { courseLessonKey, writeTutorPlan } from '../../core/courses/course-tutor';
-import { writePractice } from '../../core/courses/course-practice';
+import { courseLessonKey, writeTutorPlan } from './course-tutor';
+import { writePractice } from './course-practice';
 import { gemmaSafety } from './course-safety';
 import { CoursesService, slugify } from './courses.service';
 

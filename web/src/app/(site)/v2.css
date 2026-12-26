@@ -6,7 +6,7 @@
  * `body:has(.lv2)`.
  *
  * Palette "Ember Bold", in a light and a dark theme. The dark theme is set by
- * data-lv2-theme="dark" on <html> (see components/v2/theme-toggle.tsx).
+ * data-lv2-theme="dark" on <html> (see components/v2/theme.tsx).
  *   paper  — warm cream / warm black
  *   ink    — true black / cream
  *   ember  — red-orange, the one hot signal colour

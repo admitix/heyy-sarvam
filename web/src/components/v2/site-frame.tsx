@@ -1,7 +1,7 @@
 import { Geist } from "next/font/google";
 import localFont from "next/font/local";
 import { FlashToast } from "@/components/flash-toast";
-import { MotionPrefs } from "@/components/v2/motion/motion-prefs";
+import { MotionPrefs } from "@/components/motion-provider";
 import "@/app/(site)/v2.css";
 
 /**

@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
-import { STREAMS } from '../../../core/courses/course-ai';
+import { STREAMS } from '../course-ai';
 
 export const SLUG = /^[a-z0-9-]{1,120}$/;
 

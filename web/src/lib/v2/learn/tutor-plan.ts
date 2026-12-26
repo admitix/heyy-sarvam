@@ -18,7 +18,10 @@
  * scripts/tutor/audio.mjs; nothing calls a voice API while a lesson plays.
  */
 
-import type { PractiseTarget } from "./practise-tutor/targets";
+/** Practice items the tutor can teach, and the event that asks a page to reveal a target inside tabs or folds. */
+export type PractiseTarget = { surface: string; slug: string };
+export const TUTOR_REVEAL_EVENT = "lv2-tutor-reveal";
+export type TutorRevealDetail = { selector: string };
 
 export type MarkKind = "circle" | "underline" | "highlight" | "box" | "none";
 

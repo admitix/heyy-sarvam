@@ -1,4 +1,35 @@
-import type { LessonSection as GenSection } from '../../core/courses/course-ai';
+import type { LessonSection as GenSection } from './course-ai';
+
+/** Lesson section kinds a generated lesson may use, in page order. The site renders each kind (sections.json). */
+export const LESSON_KINDS = [
+    'objectives',
+    'short',
+    'mental',
+    'concepts',
+    'worked',
+    'field',
+    'myths',
+    'exercise',
+    'check',
+] as const;
+export type LessonKind = (typeof LESSON_KINDS)[number];
+
+/**
+ * The fixed headings of a lesson, in page order. The lesson writer answers in Markdown with exactly these H2s and
+ * parseLessonMarkdown() maps them back to section kinds, so every prompt pack asks for these headings.
+ */
+export const LESSON_HEADINGS: [LessonKind, string][] = [
+    ['objectives', "What you'll be able to do"],
+    ['short', 'The short version'],
+    ['mental', 'Mental model'],
+    ['concepts', 'Core concepts'],
+    ['worked', 'Worked example'],
+    ['field', 'In the real world'],
+    ['myths', 'Common misconceptions'],
+    ['exercise', 'Try it yourself'],
+    ['check', 'Check yourself'],
+];
+
 
 /**
  * A generated lesson as the page renders it (web/src/components/courses/lesson-view.tsx): each section's

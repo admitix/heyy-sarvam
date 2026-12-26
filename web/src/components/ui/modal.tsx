@@ -4,7 +4,8 @@ import { useEffect } from "react";
 import { m } from "motion/react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { EASE } from "@/lib/motion";
+
+const EASE = [0.22, 1, 0.36, 1] as const;
 
 /**
  * Shared modal shell: animated backdrop + panel, body scroll-lock, and

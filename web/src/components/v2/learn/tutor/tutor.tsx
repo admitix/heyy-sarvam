@@ -68,7 +68,7 @@ import {
  * The ink lives in an absolutely positioned layer over the whole document, so
  * it scrolls with the text. It never takes pointer events.
  *
- * Practise items (plans keyed "practise/…", src/lib/v2/learn/practise-tutor/targets.ts)
+ * Practise items (plans keyed "practise/…", src/lib/v2/learn/tutor-plan.ts)
  * use the same tutor as the "Teach me" overview of their workspace
  * (./teach-slot.tsx): it starts when mounted (`autoStart`), has no launcher of
  * its own (`launcher="none"`), lays the board out against the workspace's task

@@ -4,7 +4,6 @@ import { Suspense } from "react";
 import { ArrowRight, AudioLines, BookOpenCheck, Check, ClipboardCheck, Compass, Languages, PenLine, ShieldCheck, Sparkles } from "lucide-react";
 import { Nav } from "@/components/v2/nav";
 import { SiteFooter } from "@/components/v2/site-footer";
-import { JsonLd } from "@/components/v2/json-ld";
 import { AskBox, AskChips } from "@/components/courses/ask-box";
 import { CourseCard, catalogueMeta, toneOf } from "@/components/courses/course-card";
 import { HeroStage } from "@/components/courses/hero-stage";
@@ -13,6 +12,19 @@ import { getCatalogue, getLive } from "@/lib/courses/api";
 import { graph, organization, website } from "@/lib/seo";
 import { LANGUAGES } from "@/lib/lang";
 import "./heyy.css";
+
+/**
+ * Renders schema.org JSON-LD (build it with lib/seo.ts). "<" is escaped so no value can close the script tag.
+ * Server components only: the tag is in the initial HTML and React never renders it on the client.
+ */
+function JsonLd({ data }: { data: Record<string, unknown> }) {
+  return (
+    <script
+      type="application/ld+json"
+      dangerouslySetInnerHTML={{ __html: JSON.stringify(data).replace(/</g, "\\u003c") }}
+    />
+  );
+}
 
 export const metadata: Metadata = {
   title: "heyy.coach: any subject, a complete course, in your language",

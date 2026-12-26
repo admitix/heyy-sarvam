@@ -1,6 +1,6 @@
 /**
  * Structured data (schema.org JSON-LD) for search engines. Plain builders, no React, so any server page can use
- * them; components/v2/json-ld.tsx renders the result. Only facts the site already states go in here.
+ * them; JsonLd in app/(site)/page.tsx renders the result. Only facts the site already states go in here.
  */
 import { SITE_NAME, SITE_DESCRIPTION, SITE_URL, absoluteUrl } from "./site";
 

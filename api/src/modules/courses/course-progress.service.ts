@@ -1,10 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
 import { CourseSpendService } from './course-spend.service';
-import { AccessService } from '../../core/billing/access.service';
-import { PRO_MESSAGE, type LessonLock, lessonLock, needsPro } from '../../core/billing/gate';
+import { ACCESS_POLICY, type AccessPolicy, type LessonLock } from '../access/access-policy';
 import {
     NEXT_WEEK_AT,
     type Practice,
@@ -14,7 +13,7 @@ import {
     publicPractice,
     weekItems,
     weekPercent,
-} from '../../core/courses/course-practice';
+} from './course-practice';
 
 const log = createContextLogger('CourseProgress');
 
@@ -34,7 +33,7 @@ export class CourseProgressService {
     constructor(
         @InjectDataSource() private readonly db: DataSource,
         private readonly spend: CourseSpendService,
-        private readonly access: AccessService,
+        @Inject(ACCESS_POLICY) private readonly access: AccessPolicy,
     ) {}
 
     private async gate(userId: string, slug: string, weekN: number): Promise<Gate> {
@@ -42,7 +41,7 @@ export class CourseProgressService {
         if (!course) return { ok: false, status: 404, message: 'No such course.' };
         const [week] = await this.db.query(`SELECT id, n, title, status, practice FROM course_weeks WHERE course_id = $1 AND n = $2`, [course.id, weekN]);
         if (!week) return { ok: false, status: 404, message: 'No such week.' };
-        if (needsPro(weekN) && !(await this.access.isPro(userId))) return { ok: false, status: 402, message: PRO_MESSAGE };
+        if (this.access.needsPro(weekN) && !(await this.access.isPro(userId))) return { ok: false, status: 402, message: this.access.proMessage };
         return { ok: true, course, week };
     }
 
@@ -80,7 +79,7 @@ export class CourseProgressService {
         if (job) return { week: n, status: 'writing' };
         if (percent < NEXT_WEEK_AT) return { week: n, status: 'locked' };
         // The next week is Pro: only a Pro learner's progress queues it.
-        if (needsPro(n) && !(await this.access.isPro(userId))) return { week: n, status: 'pro' };
+        if (this.access.needsPro(n) && !(await this.access.isPro(userId))) return { week: n, status: 'pro' };
         try {
             await this.db.query(
                 `INSERT INTO course_jobs (course_id, week_n, events) VALUES ($1, $2, $3)`,
@@ -101,7 +100,7 @@ export class CourseProgressService {
 
     /* ── Lessons ─────────────────────────────────────────────────────── */
 
-    /** Marks a lesson done. A lesson this learner can't open (gate.ts) is refused with the reason. */
+    /** Marks a lesson done. A lesson this learner can't open (the access policy) is refused with the reason. */
     async lessonDone(userId: string, lessonId: string, account: boolean): Promise<any | null | { error: Exclude<LessonLock, null> }> {
         const [l] = await this.db.query(
             `SELECT l.id, l.n, l.status, w.n AS week, c.id AS course_id, c.weeks_planned FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id JOIN courses c ON c.id = l.course_id
@@ -109,8 +108,8 @@ export class CourseProgressService {
             [lessonId],
         );
         if (!l) return null;
-        const pro = account && needsPro(l.week) ? await this.access.isPro(userId) : false;
-        const locked = lessonLock(l, { account, pro });
+        const pro = account && this.access.needsPro(l.week) ? await this.access.isPro(userId) : false;
+        const locked = this.access.lessonLock(l, { account, pro });
         if (locked) return { error: locked };
         await this.mark(userId, l.course_id, l.week, `lesson:${lessonId}`);
         return this.after(userId, { id: l.course_id, weeks_planned: l.weeks_planned }, l.week);

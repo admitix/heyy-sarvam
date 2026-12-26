@@ -1,5 +1,5 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
-import { Clarification } from '../../../core/coach_clarify/board/board';
+import { Clarification } from '../board/board';
 
 /**
  * One generated "Hey Coach" clarification: the board plan, the spoken script and its audio clips, for one lesson.

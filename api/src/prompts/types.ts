@@ -1,0 +1,81 @@
+import type { CourseFrame } from '../modules/coach_clarify/board/board';
+import type { CourseBrief, CoursePlan, LessonCtx, LessonSection } from '../modules/courses/course-ai';
+import type { Drill, Lab, PracticeInput, Residency } from '../modules/courses/course-practice';
+import type { PageSection } from '../modules/courses/course-page';
+import type { ChapterOutline } from '../modules/courses/course-tutor';
+
+/** The two messages of one model call. */
+export type Prompt = { system: string; user: string };
+
+/**
+ * The wording of every model call. The pipeline (src/modules) owns the calls themselves: models, schemas, effort,
+ * token budgets, parsing and validation. A pack only turns each call's inputs into the system and user messages.
+ *
+ * Learner text reaches a pack already cut to size; the Hey Coach builders wrap it with dataText() (board.ts) so it
+ * stays data inside its tag.
+ */
+export interface PromptPack {
+    /** Shown in the startup log, e.g. "starter". */
+    readonly name: string;
+
+    course: {
+        /** Safety check and normalisation of one learner request (INTAKE_SCHEMA). */
+        intake(topic: string): Prompt;
+        /** Is the candidate course the same subject as the request? ({ same }) */
+        judge(req: { title: string; summary: string }, cand: { title: string; summary: string }): Prompt;
+        /** The week-by-week outline (COURSE_PLAN_SCHEMA). */
+        planCourse(c: CourseBrief): Prompt;
+        /** The lessons of week n, 1-based (WEEK_PLAN_SCHEMA). */
+        planWeek(c: CourseBrief, outline: CoursePlan['weeks'], n: number): Prompt;
+        /** One lesson in Markdown, with exactly the ## headings of LESSON_HEADINGS (course-page.ts), in order. */
+        writeLesson(x: LessonCtx): Prompt;
+        /** pass / revise / unsafe for one written lesson (REVIEW_SCHEMA). */
+        reviewLesson(course: CourseBrief, title: string, sections: LessonSection[]): Prompt;
+    };
+
+    tutor: {
+        /** System prompt of the tutor plan writer: the plan's JSON shape, the step rules and the visual types. */
+        system: string;
+        /** The lesson as the writer sees it: course, objectives, the chapter outline and each section's page text. */
+        user(o: {
+            course: CourseBrief;
+            title: string;
+            objectives: string[];
+            page: PageSection[];
+            outline: ChapterOutline[];
+        }): string;
+        /** Appended to the user message to ask for chapter i (0-based) of the outline only. */
+        chapter(i: number, o: ChapterOutline): string;
+    };
+
+    practice: {
+        /** The week's drills, lab and real-world task (course-practice.ts SCHEMA). */
+        write(o: PracticeInput): Prompt;
+        /** Review of one short answer against its model answer. `answer` is already cut to size. */
+        gradeShort(d: Extract<Drill, { type: 'short' }>, answer: string): Prompt;
+        /** Review of a lab or real-world task against its rubric. `answer` is already cut to size. */
+        gradeTask(kind: 'lab' | 'residency', task: Lab | Residency, answer: string): Prompt;
+    };
+
+    /** System prompt of the second safety check (course-safety.ts): answers {"safe", "category", "reason"}. */
+    safety: string;
+
+    coach: {
+        /** Hey Coach's curriculum guard (GUARD_SCHEMA). The user message is built per question. */
+        guard(outline: string, chapter: string, frame?: CourseFrame): { system: string; user: (q: string) => string };
+        /** Does a stored clarification fully answer the question? (MATCH_SCHEMA) */
+        match(question: string, candidates: { question: string; summary: string; script: string }[]): Prompt;
+        /** The blackboard answer (TEACHER_SCHEMA). Keep per-question text in `user` so `system` is a cached prefix. */
+        teacher(opts: {
+            lesson: string;
+            chapter: string;
+            question: string;
+            feedback?: string[];
+            course?: string;
+            /** The language the learner asked in (English name, e.g. "Hindi"). */
+            language?: string;
+        }): Prompt;
+        /** Quality gate before a clarification is shared (REVIEW_SCHEMA in board.ts). */
+        review(opts: { lesson: string; question: string; clarification: string }): Prompt;
+    };
+}

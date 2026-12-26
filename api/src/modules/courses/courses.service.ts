@@ -1,15 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
 import { isLanguage, translate, translateUsd } from '../../services/sarvam/sarvam';
-import { embed, intake, judgeSame } from '../../core/courses/course-ai';
+import { embed, intake, judgeSame } from './course-ai';
 import { gemmaSafety } from './course-safety';
 import { CourseNarrationService } from './course-narration.service';
 import { CourseSpendService } from './course-spend.service';
-import { courseLessonKey } from '../../core/courses/course-tutor';
-import { AccessService } from '../../core/billing/access.service';
-import { type LessonLock, lessonLock, needsPro } from '../../core/billing/gate';
+import { courseLessonKey } from './course-tutor';
+import { ACCESS_POLICY, type AccessPolicy, type LessonLock } from '../access/access-policy';
 import { readClarifyConfig } from '../coach_clarify/clarify.config';
 
 const log = createContextLogger('Courses');
@@ -52,14 +51,14 @@ export class CoursesService {
         @InjectDataSource() private readonly db: DataSource,
         private readonly spend: CourseSpendService,
         private readonly narration: CourseNarrationService,
-        private readonly access: AccessService,
+        @Inject(ACCESS_POLICY) private readonly access: AccessPolicy,
     ) {}
 
-    /** Why this viewer can't open a lesson, or null (gate.ts). Pro is only looked up when it matters. */
+    /** Why this viewer can't open a lesson, or null (the access policy). Pro is only looked up when it matters. */
     async lockFor(lesson: { status: string; week: number; n: number }, viewer?: Viewer): Promise<LessonLock> {
         const account = Boolean(viewer?.account);
-        const pro = account && needsPro(lesson.week) ? await this.access.isPro(viewer!.id) : false;
-        return lessonLock(lesson, { account, pro });
+        const pro = account && this.access.needsPro(lesson.week) ? await this.access.isPro(viewer!.id) : false;
+        return this.access.lessonLock(lesson, { account, pro });
     }
 
     /* ── Asking for a course ───────────────────────────────────────────── */

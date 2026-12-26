@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { Wordmark } from "@/components/v2/logo";
-import { ThemeToggle } from "@/components/v2/theme-toggle";
+import { ThemeToggle } from "@/components/v2/theme";
 import {
   AuthError,
   coachAuth,

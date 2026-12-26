@@ -5,6 +5,7 @@ import {
     Delete,
     Get,
     HttpException,
+    Inject,
     HttpStatus,
     NotFoundException,
     Param,
@@ -20,9 +21,8 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
 import { createContextLogger } from 'src/logger/winston.logger';
-import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, SignInMessage } from '../learner/learner.guard';
-import { AccessService } from '../../core/billing/access.service';
-import { lessonKeyWeek, needsPro } from '../../core/billing/gate';
+import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, SignInMessage } from '../access/access.guard';
+import { ACCESS_POLICY, type AccessPolicy } from '../access/access-policy';
 import { readClarifyConfig } from './clarify.config';
 import { ClarifyEvent, CoachClarifyService, isRefusal } from './coach-clarify.service';
 import { ClarifyAskDto, ClarifyFeedbackDto, ClarifyNotesQueryDto, ClarifyTextNoteDto, NoteIdParam } from './dto/clarify.dto';
@@ -46,7 +46,7 @@ const AUDIO_TYPES = /^(audio\/(webm|ogg|mp4|mpeg|wav|x-wav|aac|x-m4a|mp4a-latm)|
 export class CoachClarifyController {
     constructor(
         private readonly service: CoachClarifyService,
-        private readonly access: AccessService,
+        @Inject(ACCESS_POLICY) private readonly access: AccessPolicy,
     ) {}
 
     @Get('status')
@@ -142,8 +142,8 @@ export class CoachClarifyController {
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 20 } })
     async addNote(@Req() req: { coachUser: { id: string } }, @Body() dto: ClarifyTextNoteDto) {
-        const week = lessonKeyWeek(dto.lessonKey);
-        if (week && needsPro(week) && !(await this.access.isPro(req.coachUser.id))) {
+        const week = this.access.lessonKeyWeek(dto.lessonKey);
+        if (week && this.access.needsPro(week) && !(await this.access.isPro(req.coachUser.id))) {
             throw new HttpException('Notes on this lesson come with Pro.', HttpStatus.PAYMENT_REQUIRED);
         }
         const saved = await this.service.addText(req.coachUser.id, dto.lessonKey, dto.chapterId ?? null, dto.text);

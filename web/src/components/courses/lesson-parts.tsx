@@ -23,8 +23,6 @@ import {
 import type { SectionKind } from "@/lib/v2/learn/section-kind";
 import { cn } from "@/lib/utils";
 import { spring } from "@/lib/v2/motion";
-import { useReducedMotionSafe } from "@/lib/v2/use-reduced-motion";
-import { CheckDraw } from "@/components/v2/motion/check-draw";
 export const KIND_ICON: Record<SectionKind, typeof Zap> = {
   objectives: Target,
   prereqs: ListChecks,

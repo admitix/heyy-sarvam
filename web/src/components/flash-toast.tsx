@@ -4,7 +4,31 @@ import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { m, AnimatePresence } from "motion/react";
 import { CheckCircle2, X } from "lucide-react";
-import { takeFlash } from "@/lib/flash";
+
+/**
+ * One-shot "flash" message that survives a client-side navigation. Set it
+ * before routing, then the <FlashToast /> mounted in the layout reads and
+ * clears it on the destination page.
+ */
+const KEY = "heyy_flash";
+
+export function setFlash(message: string) {
+  try {
+    sessionStorage.setItem(KEY, message);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function takeFlash(): string | null {
+  try {
+    const m = sessionStorage.getItem(KEY);
+    if (m) sessionStorage.removeItem(KEY);
+    return m;
+  } catch {
+    return null;
+  }
+}
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 

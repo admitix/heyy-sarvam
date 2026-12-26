@@ -1,8 +1,8 @@
-import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Inject, NotFoundException, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
-import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, OptionalLearnerGuard } from '../learner/learner.guard';
-import { lockMessage, lockStatus } from '../../core/billing/gate';
+import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, OptionalLearnerGuard } from '../access/access.guard';
+import { ACCESS_POLICY, type AccessPolicy } from '../access/access-policy';
 import { CourseNarrationService, isVoice } from './course-narration.service';
 import { CourseProgressService } from './course-progress.service';
 import { CoursesService } from './courses.service';
@@ -28,6 +28,7 @@ export class CoursesController {
         private readonly service: CoursesService,
         private readonly narration: CourseNarrationService,
         private readonly progress: CourseProgressService,
+        @Inject(ACCESS_POLICY) private readonly access: AccessPolicy,
     ) {}
 
     @Post('lessons/:lesson/done')
@@ -38,7 +39,7 @@ export class CoursesController {
         if (!UUID.test(lesson)) throw new NotFoundException();
         const r = await this.progress.lessonDone(req.coachUser.id, lesson, req.coachUser.account);
         if (!r) throw new NotFoundException('No such lesson.');
-        if ('error' in r) throw new HttpException(lockMessage(r.error), lockStatus(r.error));
+        if ('error' in r) throw new HttpException(this.access.lockMessage(r.error), this.access.lockStatus(r.error));
         return { message: 'Lesson done.', statusCode: HttpStatus.OK, data: r };
     }
 
@@ -167,7 +168,7 @@ export class CoursesController {
         res.setHeader('Cache-Control', 'private, no-store');
         const data = await this.service.translation(p.slug, p.week, p.lesson, q.lang, req.coachUser);
         if (!data) throw new NotFoundException('No such lesson.');
-        if ('locked' in data) throw new HttpException(lockMessage(data.locked), lockStatus(data.locked));
+        if ('locked' in data) throw new HttpException(this.access.lockMessage(data.locked), this.access.lockStatus(data.locked));
         return { message: 'Translation.', statusCode: HttpStatus.OK, data };
     }
 

@@ -65,10 +65,12 @@ browser ──► web (Next.js 16, React 19)          same origin: /api/v1/* is 
 ```
 
 - `api/` NestJS API. Modules: `courses` (requests, catalogue, worker, progress,
-  practice, narration, translation), `coach_clarify` (Hey Coach), `learner` (anonymous
-  signed-cookie sessions), `health`.
-- `api/src/core/` private submodule (`admitix/heyy-core`) with the prompts, output schemas
-  and validators. It is not public. See [Private components](#private-components).
+  practice, narration, translation, and every course model call), `coach_clarify`
+  (Hey Coach), `access` (learner sessions, guards, the access policy), `learner`
+  (anonymous signed-cookie sessions). `api/src/prompts/` holds the prompt pack interface
+  and a starter pack.
+- `api/src/core/` private submodule (`admitix/heyy-core`) with the production prompt
+  texts, accounts and billing. It is optional. See [Private components](#private-components).
 - `web/` Next.js site: home and ask box, catalogue, course page, lesson page with the
   tutor and Hey Coach, practice room, language picker.
 
@@ -111,14 +113,16 @@ npm install
 npm run dev                   # http://localhost:3000
 ```
 
-`api/src/core` is a private submodule. Without access, the API does not build. The live
-site shows the full product.
+`api/src/core` is a private submodule. Without it the API still builds and runs, with the
+starter prompt pack and no accounts or billing (every lesson open). The live site shows the
+full product.
 
 ## Private components
 
-The prompts, output schemas and validators are Admitix's work and live in a private
-repository mounted at `api/src/core`. Everything that talks to Sarvam AI, the product
-code, the database schema and the site are in this repository.
+The production prompt texts, accounts and Pro billing are Admitix's work and live in a
+private repository mounted at `api/src/core`. Everything that talks to Sarvam AI, the
+output schemas and validators, the product code, the database schema and the site are in
+this repository.
 
 ## Licence
 

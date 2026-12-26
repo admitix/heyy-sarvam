@@ -1,6 +1,5 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
-import { AccessService } from '../../core/billing/access.service';
-import { lessonKeyWeek, needsPro } from '../../core/billing/gate';
+import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { ACCESS_POLICY, type AccessPolicy } from '../access/access-policy';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomUUID } from 'crypto';
 import { createContextLogger } from 'src/logger/winston.logger';
@@ -11,27 +10,22 @@ import {
     BoardError,
     Clarification,
     DraftClarification,
-    TEACHER_SCHEMA,
-    sanitise,
-    scriptOf,
-} from '../../core/coach_clarify/board/board';
-import { ClarifyConfig, readClarifyConfig } from './clarify.config';
-import { isLanguage, languageOf, translate } from '../../services/sarvam/sarvam';
-import { ClarifyUsageService } from './clarify-usage.service';
-import { LessonChapter, LessonContext, chapterOf, chapterText, fullText, outline } from './context/lesson-context';
-import {
     GUARD_SCHEMA,
     GuardResult,
     MATCH_SCHEMA,
     MatchResult,
     REVIEW_SCHEMA,
     ReviewResult,
+    TEACHER_SCHEMA,
     UNCLEAR_MESSAGE,
-    guardPrompt,
-    matchPrompt,
-    reviewPrompt,
-    teacherPrompt,
-} from '../../core/coach_clarify/context/prompts';
+    sanitise,
+    scriptOf,
+} from './board/board';
+import { ClarifyConfig, readClarifyConfig } from './clarify.config';
+import { isLanguage, languageOf, translate } from '../../services/sarvam/sarvam';
+import { ClarifyUsageService } from './clarify-usage.service';
+import { LessonChapter, LessonContext, chapterOf, chapterText, fullText, outline } from './context/lesson-context';
+import { prompts } from '../../prompts';
 import * as speech from './providers/sarvam';
 import { ProviderError, SarvamClarify } from './providers/sarvam';
 import { CallCost, estimateUsd } from './pricing';
@@ -89,7 +83,7 @@ export class CoachClarifyService {
     constructor(
         @InjectDataSource() private readonly db: DataSource,
         private readonly usage: ClarifyUsageService,
-        private readonly access: AccessService,
+        @Inject(ACCESS_POLICY) private readonly access: AccessPolicy,
     ) {}
 
     get cfg(): ClarifyConfig {
@@ -149,8 +143,8 @@ export class CoachClarifyService {
         const lesson = await this.lessonFor(input.lessonKey);
         if (!lesson) return refuse(HttpStatus.BAD_REQUEST, 'lesson', 'Hey Coach is not available on this lesson yet.');
         // Same rule as the lesson page: from week 2, Pro. Checked before any usage is taken.
-        const week = lessonKeyWeek(input.lessonKey);
-        if (week && needsPro(week) && !(await this.access.isPro(userId)))
+        const week = this.access.lessonKeyWeek(input.lessonKey);
+        if (week && this.access.needsPro(week) && !(await this.access.isPro(userId)))
             return refuse(HttpStatus.PAYMENT_REQUIRED, 'pro', 'Hey Coach on this lesson comes with Pro.');
         const chapterId = chapterOf(lesson, input.chapterId)?.id ?? null;
         const text = (input.text ?? '').trim();
@@ -389,7 +383,7 @@ export class CoachClarifyService {
         calls: CallCost[],
         signal: AbortSignal,
     ): Promise<GuardResult> {
-        const g = guardPrompt(outline(lesson), chapterText(lesson, chapter, 5000), { course: lesson.course?.title });
+        const g = prompts.coach.guard(outline(lesson), chapterText(lesson, chapter, 5000), { course: lesson.course?.title });
         const r = await az.json<GuardResult>({
             model: cfg.guardModel,
             system: g.system,
@@ -427,7 +421,7 @@ export class CoachClarifyService {
         const candidates = near.filter((r) => Number(r.sim) >= cfg.candidateSimilarity);
         mark('search');
         if (!candidates.length) return null;
-        const m = matchPrompt(
+        const m = prompts.coach.match(
             asked,
             candidates.map((c) => ({ question: c.question, summary: c.board.summary, script: scriptOf(c.board) })),
         );
@@ -472,7 +466,7 @@ export class CoachClarifyService {
         let feedback: string[] | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
             yield { event: 'stage', data: { stage: 'writing' } };
-            const tp = teacherPrompt({
+            const tp = prompts.coach.teacher({
                 lesson: lessonText,
                 chapter: chapterCtx,
                 question: asked,
@@ -516,7 +510,7 @@ export class CoachClarifyService {
             }
 
             yield { event: 'stage', data: { stage: 'reviewing' } };
-            const rp = reviewPrompt({ lesson: lessonText, question: asked, clarification: describe(board) });
+            const rp = prompts.coach.review({ lesson: lessonText, question: asked, clarification: describe(board) });
             const rv = await az.json<ReviewResult>({
                 model: cfg.reviewerModel,
                 system: rp.system,

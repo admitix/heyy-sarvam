@@ -5,7 +5,9 @@ import { Sparkles } from "lucide-react";
 import { LessonTutor } from "@/components/v2/learn/tutor/tutor";
 import { HeyCoach } from "@/components/v2/learn/clarify/hey-coach";
 import type { TutorPlan } from "@/lib/v2/learn/tutor-plan";
-import { clarifyOn } from "@/lib/v2/clarify/lessons";
+
+/** Hey Coach shows on every lesson with a tutor plan. NEXT_PUBLIC_CLARIFY=off hides it everywhere. */
+const clarifyOn = (lessonKey: string) => process.env.NEXT_PUBLIC_CLARIFY !== "off" && /^[a-z0-9-]+\/[a-z0-9-]+$/.test(lessonKey);
 /**
  * Teach with AI and Hey Coach on a lesson. The plan's lines come with clip URLs in the learner's language; a clip is
  * made the first time anyone plays it (Sarvam Translate, then Bulbul) and kept, so nothing is voiced in advance.

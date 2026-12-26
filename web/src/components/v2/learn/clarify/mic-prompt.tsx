@@ -6,10 +6,55 @@
  * Once the mic is on, a learner who hasn't set up their voice (skipped it after onboarding, or on a new browser) is
  * asked once per session to do it (./voice-setup.tsx).
  */
+import { useCallback, useSyncExternalStore } from "react";
 import { AudioLines, Mic, X } from "lucide-react";
-import { useFlag } from "@/lib/v2/use-flag";
 import { clarify, micOn, useClarify } from "@/lib/v2/clarify/bus";
-import { MIC_PROMPT_KEY, VOICE_PROMPT_KEY } from "@/lib/v2/ui-flags";
+
+/** "Not now" to the Hey Coach mic prompt, and to the voice setup prompt once the mic is on. Session only; the
+ * `lv2ui-` prefix keeps them out of a learner's synced progress. */
+const MIC_PROMPT_KEY = "lv2ui-hc-mic-prompt";
+const VOICE_PROMPT_KEY = "lv2ui-hc-voice-prompt";
+
+/**
+ * A boolean UI flag ("1" or absent) in localStorage or sessionStorage, read without a hydration mismatch (false on
+ * the server and in the first client render). Writes notify every component using the same key.
+ */
+
+const EVENT = "lv2ui-flag";
+type Where = "local" | "session";
+const store = (w: Where) => (w === "local" ? localStorage : sessionStorage);
+
+function read(w: Where, key: string) {
+  try {
+    return store(w).getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function useFlag(key: string, where: Where = "local"): [boolean, (v: boolean) => void] {
+  const subscribe = useCallback((cb: () => void) => {
+    const on = (e: Event) => (!(e instanceof CustomEvent) || e.detail === key) && cb();
+    window.addEventListener(EVENT, on);
+    window.addEventListener("storage", on);
+    return () => {
+      window.removeEventListener(EVENT, on);
+      window.removeEventListener("storage", on);
+    };
+  }, [key]);
+  const value = useSyncExternalStore(subscribe, () => read(where, key), () => false);
+  const set = useCallback(
+    (v: boolean) => {
+      try {
+        if (v) store(where).setItem(key, "1");
+        else store(where).removeItem(key);
+      } catch {}
+      window.dispatchEvent(new CustomEvent(EVENT, { detail: key }));
+    },
+    [key, where],
+  );
+  return [value, set];
+}
 
 export function MicPrompt() {
   const c = useClarify();

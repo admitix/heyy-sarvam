@@ -1,8 +1,8 @@
 import type { DataSource } from 'typeorm';
 import type { LessonContext } from '../coach_clarify/context/lesson-context';
-import type { LessonSection as GenSection } from '../../core/courses/course-ai';
+import type { LessonSection as GenSection } from './course-ai';
 import { inlineText, markdownBlocks, sectionId } from './course-page';
-import type { TutorPlan } from '../../core/courses/course-tutor';
+import type { TutorPlan } from './course-tutor';
 
 /**
  * Hey Coach on generated lessons: a LessonContext built from a

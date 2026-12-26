@@ -12,7 +12,7 @@ import { useEffect, useRef } from "react";
 import {
   TUTOR_REVEAL_EVENT,
   type TutorRevealDetail,
-} from "@/lib/v2/learn/practise-tutor/targets";
+} from "@/lib/v2/learn/tutor-plan";
 
 export { TUTOR_REVEAL_EVENT };
 

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Instrument_Serif } from "next/font/google";
 import { SmoothScrollLinks } from "@/components/smooth-scroll-links";
 import { MotionProvider } from "@/components/motion-provider";
-import { ThemeScript, ThemeSync } from "@/components/v2/theme-sync";
+import { ThemeScript, ThemeSync } from "@/components/v2/theme";
 import { SITE_URL, SITE_NAME, SITE_DESCRIPTION, OG_IMAGE } from "@/lib/site";
 import "./globals.css";
 

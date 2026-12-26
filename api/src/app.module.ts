@@ -1,17 +1,78 @@
-import { Module } from '@nestjs/common';
+import { ArgumentsHost, Catch, Controller, DynamicModule, ExceptionFilter, Get, HttpException, HttpStatus, Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
-import { ThrottlerModule } from '@nestjs/throttler';
+import { SkipThrottle, ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { CustomExceptionFilter } from './exceptions.filter';
 import { CoachClarifyModule } from './modules/coach_clarify/coach-clarify.module';
 import { CoursesModule } from './modules/courses/courses.module';
-import { HealthController } from './modules/health/health.controller';
-import { LearnerModule } from './modules/learner/learner.module';
-import { SiteThrottlerGuard } from './modules/learner/site-throttler.guard';
-import { AccountModule } from './core/account/account.module';
-import { BillingModule } from './core/billing/billing.module';
+import { AccessModule, SiteThrottlerGuard } from './modules/access/access.guard';
+import { createContextLogger } from './logger/winston.logger';
+import { sarvamConfigured } from './services/sarvam/sarvam';
+
+/**
+ * Accounts and Pro billing live in the private submodule src/core. When it is checked out, its AccountModule and
+ * BillingModule load and BillingModule provides the access policy; without it every feature is open to the anonymous
+ * learner (OpenAccessPolicy). Only a missing submodule falls back: an error inside it still fails the start.
+ */
+function privateModules(): DynamicModule['imports'] {
+    const load = (path: string, name: string) => {
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            return require(path)[name];
+        } catch (err: any) {
+            if (err?.code === 'MODULE_NOT_FOUND' && String(err.message).includes(`'${path}'`)) return null;
+            throw err;
+        }
+    };
+    const account = load('./core/account/account.module', 'AccountModule');
+    const billing = load('./core/billing/billing.module', 'BillingModule');
+    const log = createContextLogger('Access');
+    if (account && billing) {
+        log.info('Accounts and billing are on (private modules loaded).');
+        return [account, billing];
+    }
+    log.warn('Accounts and billing are off (src/core is not present): every lesson is open to anonymous learners.');
+    return [];
+}
+const PRIVATE = privateModules();
+
+const errorLog = createContextLogger('ExceptionFilter');
+
+/**
+ * One JSON shape for every HTTP error. The client gets the message the code chose to show; 5xx bodies never carry
+ * internal detail. The log gets method, path and status (never the request body, which can hold a learner's words).
+ */
+@Catch(HttpException)
+export class CustomExceptionFilter implements ExceptionFilter {
+    catch(exception: HttpException, host: ArgumentsHost) {
+        const ctx = host.switchToHttp();
+        const response = ctx.getResponse();
+        const request = ctx.getRequest();
+        const status = exception.getStatus() || HttpStatus.INTERNAL_SERVER_ERROR;
+        const body = exception.getResponse();
+        const raw =
+            typeof body === 'object' && body && 'message' in body ? (body as { message: unknown }).message : body;
+        const message = status >= 500 ? 'Something went wrong. Try again.' : String(Array.isArray(raw) ? raw[0] : raw);
+
+        if (status >= 500) errorLog.error(`${request.method} ${request.path} ${status}`, { stack: exception.stack });
+        else if (status !== 404) errorLog.warn(`${request.method} ${request.path} ${status}`, { message });
+
+        response
+            .status(status)
+            .json({ error: true, statusCode: status, messageCode: HttpStatus[status] || 'DEFAULT', message });
+    }
+}
+
+/** Liveness for Cloud Run and the uptime check. Says whether Sarvam is configured, never the key. */
+@Controller('health')
+export class HealthController {
+    @Get()
+    @SkipThrottle()
+    health() {
+        return { ok: true, sarvam: sarvamConfigured() };
+    }
+}
 
 @Module({
     controllers: [HealthController],
@@ -39,9 +100,8 @@ import { BillingModule } from './core/billing/billing.module';
                     : false,
             logging: false,
         }),
-        LearnerModule,
-        AccountModule,
-        BillingModule,
+        ...PRIVATE,
+        AccessModule.forRoot(PRIVATE.length > 0),
         CoachClarifyModule,
         CoursesModule,
     ],
