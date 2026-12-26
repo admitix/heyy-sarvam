@@ -32,10 +32,16 @@ track **Resolution 04: Learn a New Skill**.
 
 1. Open **https://heyy.coach** and pick your language at the top (11 languages).
 2. Open any course and its first lesson: no account needed. Press **Teach me this lesson**:
-   the tutor reads it aloud in your language (Bulbul) while a pen marks the page.
-3. Create a free account to ask **Hey Coach**: say "Hey Coach" (or press Ask) and ask a
-   doubt out loud. Saaras hears it, Sarvam 105B answers on a blackboard, Bulbul speaks it.
-4. Type any subject in the ask box on the home page to get a new course (free account).
+   the tutor reads it aloud (Bulbul) while a pen marks the page and a board draws each idea.
+3. Create a free account (email sign-up). Now the tutor voices new lines in your language,
+   and **Translate into …** on a lesson puts the whole page in your language.
+4. Ask **Hey Coach**: say "Hey Coach" (or press Ask) and ask a doubt out loud. Saaras hears
+   it, Sarvam 105B answers on a blackboard, Bulbul speaks it.
+5. Type any subject in the ask box on the home page to get a new course, or upload a
+   syllabus (Document AI). In practice, press **Speak your answer** (Dictate).
+
+Daily credit caps protect the shared Sarvam budget (see [Credit safeguards](#credit-safeguards)).
+If a cap is reached, everything already made keeps working and new work resumes the next day.
 
 ## Sarvam AI products and where the code calls them
 
@@ -79,7 +85,9 @@ learner plays a line ─► Sarvam Translate ─► Bulbul ─► stored and reu
 - Lessons are written on demand: a new course gets its outline and lesson 1; each later
   lesson is written when a signed-in learner finishes the one before. A week's practice is
   written when an account first opens it.
-- A lesson is translated once per language, then served from the database.
+- A lesson is translated only when a signed-in learner presses **Translate into …**, once per
+  language, then served from the database to everyone. Page views and crawlers never
+  trigger a translation.
 - A course is shared. The second learner who asks for the same subject gets the finished
   course at once (EmbeddingGemma match plus a Sarvam Prism check).
 - Hey Coach reuses an earlier answer when it fully answers the new question.
@@ -111,7 +119,7 @@ per IST day and feature in `sarvam_spend`, which the API and the worker share.
 
 ```
 browser ──► web (Next.js 16, React 19)          same origin: /api/v1/* is proxied
-              │   lesson pages render on the server (crawlable, ?lang= per language)
+              │   lesson pages render on the server (English indexed; other languages on request)
               │   wake word on device (ONNX Runtime Web), mic audio only after "Hey Coach"
               ▼
             api (NestJS 11) ──► Sarvam AI (105B, Prism, Saaras, Dictate, Bulbul, Translate, Document AI, Token Factory)
@@ -122,7 +130,7 @@ browser ──► web (Next.js 16, React 19)          same origin: /api/v1/* is 
 
 - `api/` NestJS API. Modules: `courses` (requests, catalogue, worker, progress,
   practice, narration, translation, and every course model call), `coach_clarify`
-  (Hey Coach), `access` (learner sessions, guards, the access policy), `learner`
+  (Hey Coach), `access` (guards, the access policy, per-person usage limits), `learner`
   (anonymous signed-cookie sessions). `api/src/prompts/` holds the prompt pack interface
   and a starter pack.
 - `api/src/core/` private submodule (`admitix/heyy-core`) with the production prompt
@@ -141,6 +149,8 @@ browser ──► web (Next.js 16, React 19)          same origin: /api/v1/* is 
 - Strict Content Security Policy and security headers on the site. The browser talks
   only to its own origin.
 - Secrets come from the environment only. No keys in the repository.
+- `robots.txt` keeps AI-training crawlers (GPTBot, CCBot, ClaudeBot and others) off the
+  site and keeps every crawler off the per-language pages.
 - Learner audio is sent to Sarvam only after the wake word. The voice setup recordings
   never leave the browser.
 
