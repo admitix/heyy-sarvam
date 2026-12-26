@@ -5,6 +5,8 @@ FROM node:22-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY scripts ./scripts
+# protobufjs (a dependency of the Sarvam voice-agents SDK) runs node in its install script, which needs libatomic.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 RUN npm ci --no-audit --no-fund
 COPY . .
 # Baked in at build: the public origin (canonical URLs) and where /api/v1 is proxied when the site serves it.
