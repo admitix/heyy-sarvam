@@ -75,6 +75,8 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
     }
 
     private async tick() {
+        // Over the day's Sarvam budget: queued work waits for tomorrow (jobs stay queued, nothing is lost).
+        if (!(await this.spend.withinBudget().catch(() => true))) return;
         if (!this.extra)
             this.extra = this.extras()
                 .catch((err) => {

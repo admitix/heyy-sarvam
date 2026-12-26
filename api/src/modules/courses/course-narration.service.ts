@@ -128,6 +128,8 @@ export class CourseNarrationService {
         }
         const flightKey = `${lessonId}/${v}/${key}`;
         let p = this.inflight.get(flightKey);
+        // Over the day's Sarvam budget: no new clip (the tutor falls back to the browser's voice for this line).
+        if (!p && !(await this.spend.withinBudget())) throw new Error('daily Sarvam budget used up');
         if (!p) {
             p = this.record(lessonId, courseId, v, key, line.text).finally(() => this.inflight.delete(flightKey));
             this.inflight.set(flightKey, p);

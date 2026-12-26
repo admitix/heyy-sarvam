@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, ArrowRight, Languages, Lock, PenLine } from "lucide-react";
+import { ArrowLeft, ArrowRight, Lock, PenLine } from "lucide-react";
 import { Nav } from "@/components/v2/nav";
 import { SiteFooter } from "@/components/v2/site-footer";
 import { AdviceBanner, GeneratedSectionBlock, sectionId } from "@/components/courses/lesson-view";
@@ -9,6 +9,7 @@ import { getCourse, getLesson, getTranslation } from "@/lib/courses/api";
 import { requestLang } from "@/lib/lang-server";
 import { LANGUAGES, htmlLang } from "@/lib/lang";
 import { CourseTutor, TutorPending } from "@/components/courses/course-tutor";
+import { TranslateButton } from "@/components/courses/translate-button";
 import { BuildPill, LessonCompleted, LessonDone } from "@/components/courses/progress";
 import "../../../../heyy.css";
 // Per viewer (the lesson opens by account and plan): rendered on every request, never cached
@@ -32,13 +33,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return {
     title: `${l.title} · ${l.course_title}`,
     description: l.summary,
-    // Every language is its own crawlable page (?lang=), with English as the canonical one.
-    alternates: {
-      canonical: path,
-      languages: Object.fromEntries(
-        LANGUAGES.map((x) => [htmlLang(x.code), x.code === "en-IN" ? path : `${path}?lang=${x.code}`]),
-      ),
-    },
+    // English is the one indexed page. Other languages are made only when a learner asks (no crawler links to them).
+    alternates: { canonical: path },
   };
 }
 /** One lesson in the learner's language: the page through Sarvam Translate, the tutor and Hey Coach through Bulbul. */
@@ -87,10 +83,14 @@ export default async function CourseLessonPage({ params, searchParams }: Props) 
             <p className="text-[18px] leading-relaxed text-[var(--lv2-ink-2)]">{l.summary}</p>
             {l.advice_banner && <AdviceBanner kind={l.advice_banner} />}
             {lang !== "en-IN" && !tr && !l.locked && (
-              <p className="inline-flex items-center gap-2 rounded-xl border border-[var(--lv2-line)] px-3 py-2 text-[14px] text-[var(--lv2-ink-2)]">
-                <Languages aria-hidden size={15} /> This lesson is being translated. Refresh in a minute to read it in
-                your language.
-              </p>
+              <TranslateButton
+                slug={l.course_slug}
+                week={l.week}
+                lesson={l.slug}
+                lang={lang}
+                language={LANGUAGES.find((x) => x.code === lang)?.native ?? lang}
+                here={`${here}?lang=${lang}`}
+              />
             )}
           </header>
           {l.locked ? (

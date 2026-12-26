@@ -158,17 +158,40 @@ export class CoursesController {
         return { message: 'Lesson.', statusCode: HttpStatus.OK, data };
     }
 
-    /** The lesson's sections in another language (Sarvam Translate), made once per lesson and language, then stored. */
+    /**
+     * The lesson in another language, if a learner has asked for it before. Never translates: `pending` means it
+     * hasn't been translated yet, and the page offers a "Translate this lesson" button instead.
+     */
     @Get(':slug/weeks/:week/lessons/:lesson/translation')
     @SkipThrottle({ default: false })
-    @Throttle({ default: { ttl: 60_000, limit: 20 } })
+    @Throttle({ default: { ttl: 60_000, limit: 60 } })
     @UseGuards(OptionalLearnerGuard)
     async translation(@Req() req: MaybeAuthed, @Param() p: LessonParams, @Query() q: LangQuery, @Res({ passthrough: true }) res: Response) {
         if (!q.lang || q.lang === 'en-IN') throw new NotFoundException('Choose a language.');
         res.setHeader('Cache-Control', 'private, no-store');
+        const data = await this.service.storedTranslation(p.slug, p.week, p.lesson, q.lang, req.coachUser);
+        if (!data) throw new NotFoundException('No such lesson.');
+        if ('locked' in data) throw new HttpException(this.access.lockMessage(data.locked), this.access.lockStatus(data.locked));
+        return { message: 'Translation.', statusCode: HttpStatus.OK, data };
+    }
+
+    /**
+     * Translates the lesson because the learner pressed "Translate this lesson" (Sarvam Translate, once per lesson and
+     * language, then stored for everyone). Needs an account, a few per learner per hour, and stops for the day when the
+     * Sarvam budget is used up.
+     */
+    @Post(':slug/weeks/:week/lessons/:lesson/translation')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(AccountGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60 * 60_000, limit: 6 } })
+    async translate(@Req() req: Authed, @Param() p: LessonParams, @Query() q: LangQuery) {
+        if (!q.lang || q.lang === 'en-IN') throw new NotFoundException('Choose a language.');
         const data = await this.service.translation(p.slug, p.week, p.lesson, q.lang, req.coachUser);
         if (!data) throw new NotFoundException('No such lesson.');
         if ('locked' in data) throw new HttpException(this.access.lockMessage(data.locked), this.access.lockStatus(data.locked));
+        if ('overBudget' in data)
+            throw new HttpException('Translations are paused for today. Please try again tomorrow.', HttpStatus.SERVICE_UNAVAILABLE);
         return { message: 'Translation.', statusCode: HttpStatus.OK, data };
     }
 

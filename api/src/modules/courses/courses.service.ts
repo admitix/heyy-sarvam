@@ -407,8 +407,41 @@ export class CoursesService {
     }
 
     /**
-     * The lesson's sections in another language. Sarvam Translate runs once per lesson and language; the result is
-     * stored (course_translations) and served to every later learner. Code blocks are kept as they are.
+     * The lesson's sections in another language, only when they have been translated already. Reading never calls
+     * Sarvam: a page view, a crawler or a link can't spend credits. `pending: true` means nobody has asked yet.
+     */
+    async storedTranslation(
+        slug: string,
+        weekN: number,
+        lessonSlug: string,
+        lang: string,
+        viewer?: Viewer,
+    ): Promise<
+        | { lang: string; title: string; sections: unknown[] }
+        | { pending: true }
+        | { locked: Exclude<LessonLock, null> }
+        | null
+    > {
+        if (!isLanguage(lang) || lang === 'en-IN') return null;
+        const [row] = await this.db.query(
+            `SELECT l.id, l.n, l.status, w.n AS week FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id JOIN courses c ON c.id = l.course_id
+             WHERE c.slug = $1 AND w.n = $2 AND l.slug = $3 AND l.status = 'ready' AND c.status <> 'hidden'`,
+            [slug, weekN, lessonSlug],
+        );
+        if (!row) return null;
+        const locked = await this.lockFor(row, viewer);
+        if (locked) return { locked };
+        const [hit] = await this.db.query(`SELECT title, sections FROM course_translations WHERE lesson_id = $1 AND lang = $2`, [
+            row.id,
+            lang,
+        ]);
+        return hit ? { lang, title: hit.title, sections: hit.sections } : { pending: true };
+    }
+
+    /**
+     * Translates a lesson because a learner asked for it ("Translate this lesson"). Sarvam Translate runs once per
+     * lesson and language; the result is stored and served to every later learner. Refused once the day's Sarvam
+     * budget is used up (CourseSpendService). Code blocks are kept as they are.
      */
     async translation(
         slug: string,
@@ -416,7 +449,12 @@ export class CoursesService {
         lessonSlug: string,
         lang: string,
         viewer?: Viewer,
-    ): Promise<{ lang: string; title: string; sections: unknown[] } | { locked: Exclude<LessonLock, null> } | null> {
+    ): Promise<
+        | { lang: string; title: string; sections: unknown[] }
+        | { locked: Exclude<LessonLock, null> }
+        | { overBudget: true }
+        | null
+    > {
         if (!isLanguage(lang) || lang === 'en-IN') return null;
         const [row] = await this.db.query(
             `SELECT l.id, l.course_id, l.title, l.sections, l.n, l.status, w.n AS week FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id JOIN courses c ON c.id = l.course_id
@@ -433,6 +471,10 @@ export class CoursesService {
         if (hit) return { lang, title: hit.title, sections: hit.sections };
         const key = `${row.id}/${lang}`;
         let p = this.translating.get(key);
+        if (!p && !(await this.spend.withinBudget())) {
+            log.warn('translation refused: daily Sarvam budget used up', { lessonId: row.id, lang });
+            return { overBudget: true };
+        }
         if (!p) {
             p = this.translateLesson(row, lang).finally(() => this.translating.delete(key));
             this.translating.set(key, p);

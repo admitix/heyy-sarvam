@@ -73,8 +73,8 @@ export type LessonTranslation = {
   sections: GeneratedSection[];
 };
 /**
- * The lesson's page in another language (Sarvam Translate). The first request for a language translates the whole
- * lesson, which can take a while; on a timeout the page shows English and the translation is ready on the next visit.
+ * The lesson's page in another language, if a learner has already asked for it. Reading never translates (no Sarvam
+ * credits are spent on a page view or a crawler); the page shows a "Translate this lesson" button instead.
  */
 export async function getTranslation(
   slug: string,
@@ -84,12 +84,13 @@ export async function getTranslation(
 ) {
   if (lang === "en-IN") return null;
   const token = await requestToken();
-  return get<LessonTranslation>(
+  const r = await get<LessonTranslation | { pending: true }>(
     `${lessonPath(slug, week, lesson)}/translation?lang=${lang}`,
     {
       revalidate: 0,
-      timeoutMs: 25_000,
+      timeoutMs: 6_000,
       token,
     },
   );
+  return r && "sections" in r ? r : null;
 }
