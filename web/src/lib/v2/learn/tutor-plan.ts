@@ -178,6 +178,8 @@ export type StepAudio = {
   ms: number;
   /** Start time in ms of each word of `say` (split on whitespace), when aligned. */
   w?: number[];
+  /** The exact line the voice says, when it is not the English `say` (a Hindi or Marathi clip): shown as the caption. */
+  text?: string;
 };
 
 /**

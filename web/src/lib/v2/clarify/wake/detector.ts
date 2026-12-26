@@ -4,7 +4,8 @@
  * global. The preprocessing (preprocessing.js, filter-coeffs.js) is Heed's, unmodified: it must stay bit-identical to
  * the trainer's, or the model is fed features it never saw.
  *
- * The model is served from /hey-coach/wake.onnx with its wake.json contract.
+ * The model (wake.onnx, its wake.json contract and voice-bank.bin) is served from the media bucket under
+ * MODEL_BASE, on this origin; ONNX Runtime and the capture worklet stay under /hey-coach.
  */
 import {
   N_FFT,
@@ -13,6 +14,8 @@ import {
   StreamingPreprocessor,
 } from "./preprocessing.js";
 import { readVoiceProfile, type VoiceBankMeta, type WakeHead } from "./voice-profile";
+/** The wake model's files in the media bucket (same origin in production; next.config rewrites it in development). */
+export const MODEL_BASE = "/course-media/hey-coach";
 
 export type WakeMeta = {
   phrase: string;
@@ -157,8 +160,8 @@ export class WakeWordDetector {
   static async load(base: string): Promise<WakeWordDetector> {
     const ort = await loadOrt(`${base}/ort/`);
     const [meta, session] = await Promise.all([
-      fetch(`${base}/wake.json`).then((r) => r.json() as Promise<WakeMeta>),
-      ort.InferenceSession.create(`${base}/wake.onnx`, {
+      fetch(`${MODEL_BASE}/wake.json`).then((r) => r.json() as Promise<WakeMeta>),
+      ort.InferenceSession.create(`${MODEL_BASE}/wake.onnx`, {
         executionProviders: ["wasm"],
       }),
     ]);

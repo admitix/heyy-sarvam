@@ -4,12 +4,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, m } from "motion/react";
-import { ArrowRight, Check, ClipboardCheck, Clock, Lock, PenLine, Play, Search, Sparkles } from "lucide-react";
+import { ArrowRight, Check, Clock, PenLine, Play, Search, Sparkles } from "lucide-react";
 import { PUBLIC_API } from "@/lib/api-base";
 import type { BuildEvent, CourseDetail, CourseLessonRef, CourseWeek } from "@/lib/courses/types";
+import type { Lang } from "@/lib/lang";
 import { cn } from "@/lib/utils";
-import { useEntitlement } from "@/lib/billing/client";
-import { isLessonDone, useCourseProgress } from "@/lib/courses/progress-store";
+import { JourneyView } from "./journey";
 
 const POLL_MS = 3000;
 /** Rough wall-clock per lesson (write + review), for the countdown. Measured on the first generated courses. */
@@ -22,14 +22,12 @@ const active = (c: CourseDetail) => c.job && (c.job.status === "waiting" || c.jo
  * shows the build: the stations (topic, curriculum, lessons, ready), each lesson card changing state as the writer
  * and the reviewer get to it, and a running log. When the week finishes it celebrates and settles into the outline.
  */
-export function CourseOutline({ initial, fresh }: { initial: CourseDetail; fresh?: boolean }) {
+export function CourseOutline({ initial, fresh, lang }: { initial: CourseDetail; fresh?: boolean; lang: Lang }) {
   const [c, setC] = useState(initial);
   const [justDone, setJustDone] = useState(false);
   const wasActive = useRef(Boolean(active(initial)));
   const router = useRouter();
 
-  const learner = useCourseProgress(initial.slug);
-  const progress: Record<number, number> = Object.fromEntries((learner?.weeks ?? []).map((w) => [w.week, w.percent]));
 
   // A new course: open lesson 1 the moment it is written, so the learner starts while the rest is built.
   const opening: CourseLessonRef | null = fresh ? (c.weeks.find((w) => w.n === 1)?.lessons.find((l) => l.status === "ready") ?? null) : null;
@@ -97,18 +95,7 @@ export function CourseOutline({ initial, fresh }: { initial: CourseDetail; fresh
         )}
       </AnimatePresence>
       {(active(c) || justDone || c.job?.status === "failed") && <BuildTracker c={c} fresh={fresh} done={justDone} />}
-      <div className="space-y-4">
-        <h2 className="lv2-t-title text-[var(--lv2-ink)]">The course, week by week</h2>
-        <ol className="space-y-3">
-          {c.weeks.length ? (
-            c.weeks.map((w) => <WeekRow key={w.n} c={c} w={w} pct={progress[w.n]} />)
-          ) : (
-            <li className="rounded-[var(--lv2-r-lg)] border border-dashed border-[var(--lv2-line-strong)] p-6 text-[var(--lv2-muted)]">
-              The weeks appear here as soon as the curriculum is designed.
-            </li>
-          )}
-        </ol>
-      </div>
+      <JourneyView c={c} lang={lang} fresh={fresh} />
     </div>
   );
 }
@@ -358,114 +345,6 @@ function Burst() {
         <m.span key={b.i} className="absolute h-2.5 w-1.5 rounded-sm" style={{ background: b.c }} initial={{ x: 0, y: 0, opacity: 1, rotate: 0 }} animate={{ x: b.x, y: [0, b.y, b.y + 320], opacity: [1, 1, 0], rotate: b.r }} transition={{ duration: 1.8, ease: "easeOut" }} />
       ))}
     </div>
-  );
-}
-
-/* ── The outline ────────────────────────────────────────────────────── */
-
-const LEVEL_TONE: Record<CourseWeek["level"], string> = {
-  beginner: "bg-[rgb(var(--lv2-volt-rgb)/0.35)]",
-  intermediate: "bg-[var(--lv2-lilac)] text-[var(--lv2-on-pop)]",
-  advanced: "bg-[var(--lv2-ember-deep)] text-white",
-};
-
-function WeekRow({ c, w, pct }: { c: CourseDetail; w: CourseWeek; pct?: number }) {
-  const [open, setOpen] = useState(w.n === 1);
-  const learner = useCourseProgress(c.slug);
-  const pro = w.n > 1;
-  // A Pro learner sees weeks 2 onward as theirs, not locked.
-  const { pro: hasPro } = useEntitlement();
-  return (
-    <li className="rounded-[var(--lv2-r-lg)] border border-[var(--lv2-line)] bg-[var(--lv2-card)]">
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-start gap-4 p-4 text-left sm:p-5">
-        <span className="lv2-mono grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--lv2-chip)] text-[13px] text-[var(--lv2-volt)]">W{w.n}</span>
-        <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-2">
-            <span className="text-[17px] font-semibold text-[var(--lv2-ink)]">{w.title}</span>
-            <span className={cn("lv2-mono rounded-md px-1.5 py-0.5 text-[10px] uppercase", LEVEL_TONE[w.level])}>{w.level}</span>
-            {pro && hasPro ? (
-              <span className="lv2-mono inline-flex items-center gap-1 rounded-md bg-[rgb(var(--lv2-volt-rgb)/0.35)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--lv2-ink)]">
-                <Check aria-hidden size={10} /> In your plan
-              </span>
-            ) : pro ? (
-              <span className="lv2-mono inline-flex items-center gap-1 rounded-md border border-[var(--lv2-line)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--lv2-muted)]">
-                <Lock aria-hidden size={10} /> Pro
-              </span>
-            ) : (
-              <span className="lv2-mono rounded-md bg-[var(--lv2-ink)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--lv2-paper)]">Free</span>
-            )}
-          </span>
-          <span className="mt-1 block text-[14px] text-[var(--lv2-ink-2)]">{w.summary}</span>
-          {pct !== undefined && pct > 0 && (
-            <span className="mt-2 flex items-center gap-2">
-              <span className="h-1.5 w-32 overflow-hidden rounded-full bg-[var(--lv2-line)]">
-                <m.span className="block h-full rounded-full bg-[var(--lv2-moss)]" initial={{ width: 0 }} animate={{ width: `${pct}%` }} />
-              </span>
-              <span className="lv2-mono text-[11px] text-[var(--lv2-muted)]">{pct}% done</span>
-            </span>
-          )}
-        </span>
-        <span className="lv2-mono shrink-0 text-[11px] uppercase text-[var(--lv2-muted)]">
-          {w.status === "ready" ? `${w.lessons.length} lessons` : w.status === "generating" ? "Being written" : "Not written yet"}
-        </span>
-      </button>
-      {open && (
-        <div className="border-t border-[var(--lv2-line)] px-4 pb-4 pt-3 sm:px-5">
-          {w.lessons.length ? (
-            <ol className="divide-y divide-[var(--lv2-line)]">
-              {w.lessons.map((l) => (
-                <li key={l.slug}>
-                  {l.status === "ready" ? (
-                    <Link href={`/c/${c.slug}/${w.n}/${l.slug}`} className="group flex items-center gap-3 py-3">
-                      {isLessonDone(learner, w.n, l.slug) ? (
-                        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--lv2-moss)] text-white" title="Completed">
-                          <Check aria-hidden size={14} strokeWidth={3} />
-                          <span className="sr-only">Completed:</span>
-                        </span>
-                      ) : (
-                        <span className="lv2-mono w-6 text-[12px] text-[var(--lv2-muted)]">{String(l.n).padStart(2, "0")}</span>
-                      )}
-                      <span className="min-w-0 flex-1">
-                        <span className="block font-medium text-[var(--lv2-ink)] group-hover:underline">{l.title}</span>
-                        <span className="block text-[13px] text-[var(--lv2-muted)]">{l.summary}</span>
-                      </span>
-                      <span className="lv2-mono shrink-0 text-[11px] text-[var(--lv2-muted)]">
-                        {isLessonDone(learner, w.n, l.slug) ? <span className="text-[var(--lv2-moss)]">Done</span> : `${l.minutes} min`}
-                      </span>
-                    </Link>
-                  ) : (
-                    <div className="flex items-center gap-3 py-3 text-[var(--lv2-muted)]">
-                      <span className="lv2-mono w-6 text-[12px]">{String(l.n).padStart(2, "0")}</span>
-                      <span className="flex-1">{l.title}</span>
-                      <span className="lv2-mono text-[11px] uppercase">{l.status === "writing" ? "Writing" : l.status === "failed" ? "Failed" : "Up next"}</span>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ol>
-          ) : null}
-          {w.lessons.some((l) => l.status === "ready") && (
-            <Link href={`/c/${c.slug}/${w.n}/practice`} className="mt-2 flex items-center gap-3 rounded-2xl border border-dashed border-[var(--lv2-line-strong)] px-3 py-3 font-medium text-[var(--lv2-ink)] hover:border-[var(--lv2-ink)]">
-              <ClipboardCheck aria-hidden size={16} className="text-[var(--lv2-ember)]" />
-              <span className="flex-1">Practice: drills, a lab and a real-world task</span>
-              <ArrowRight aria-hidden size={15} />
-            </Link>
-          )}
-          {!w.lessons.length && (
-            <div className="space-y-2 py-2 text-[14px] text-[var(--lv2-ink-2)]">
-              <ul className="list-disc space-y-1 pl-5">
-                {w.objectives.map((o) => (
-                  <li key={o}>{o}</li>
-                ))}
-              </ul>
-              <p className="text-[13px] text-[var(--lv2-muted)]">
-                {pro && hasPro ? "We write each lesson of this week when you finish the one before." : pro ? "Pro week. Its lessons are written when a Pro learner reaches them." : "Each lesson is written when you finish the one before."}
-              </p>
-            </div>
-          )}
-        </div>
-      )}
-    </li>
   );
 }
 

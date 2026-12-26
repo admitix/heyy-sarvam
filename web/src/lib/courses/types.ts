@@ -153,3 +153,93 @@ export type RequestResult =
   | { status: "busy"; slug: string; title: string }
   | { status: "declined"; message: string }
   | { status: "limit"; message: string };
+
+/* ── The goal journey: /courses/:slug/goal* and /courses/:slug/journey (same shapes as the API's copy) ── */
+
+/** The learner's goal for one course, structured from the interview ("Here's what I heard"). */
+export type GoalProfile = {
+  /** "Pass a Python interview" */
+  outcome: string;
+  /** ISO date "2027-03-15", or null when vague. */
+  deadline: string | null;
+  /** The learner's words: "by 15 March". */
+  deadlineText: string;
+  /** The learner's words, at most 140 characters. */
+  why: string;
+  /** 0 new, 1 heard of it, 2 used it, 3 confident. */
+  level: 0 | 1 | 2 | 3;
+  minutesPerDay: 5 | 10 | 15 | 20;
+  slot: "morning" | "afternoon" | "evening" | "night";
+  /** Work or interests, for examples; at most 140 characters. */
+  context: string;
+  /** e.g. "mr-IN" */
+  language: string;
+};
+/** The interview's raw answers (POST /courses/:slug/goal/heard). */
+export type GoalAnswers = {
+  do: string;
+  by: string;
+  why: string;
+  know: GoalProfile["level"];
+  minutes: GoalProfile["minutesPerDay"];
+  slot: GoalProfile["slot"];
+  context: string;
+};
+/** One quick-check question. The answer never leaves the server. `lesson` is a lesson key, e.g. "1-2". */
+export type CheckQuestion = { id: string; q: string; options: string[]; lesson: string };
+export type CheckResult = {
+  score: number;
+  total: number;
+  /** Lesson keys skipped because the learner knows them. */
+  known: string[];
+  startLesson: string;
+};
+export type Plan = {
+  /** ISO */
+  goalDate: string;
+  /** "Pass the Python interview by 15 March." */
+  headline: string;
+  /** 2-3 items: "You said you've used lists" → "We skip lesson 1.2". */
+  because: { said: string; so: string }[];
+  milestones: { week: number; by: string; title: string }[];
+  /** The capstone, in the learner's context. */
+  capstone: string;
+  /** "Evenings, 10 minutes" */
+  when: string;
+  /** The interview and the check counted as progress, 5-12. */
+  headStartPct: number;
+  /** When the learner finishes at their pace (goalDate is their own deadline when they gave one). */
+  finishDate?: string;
+  /** The deadline is tight at this pace; the headline says so. */
+  tight?: boolean;
+};
+export type MapLesson = {
+  key: string;
+  week: number;
+  n: number;
+  title: string;
+  minutes: number;
+  state: "done" | "current" | "open" | "locked" | "skipped";
+  href: string;
+  pro: boolean;
+  /** Why the viewer can't open it (access policy). The current lesson can carry one: "signin" means a free account. */
+  lock?: null | "writing" | "signin" | "pro";
+};
+export type Journey = {
+  course: { slug: string; title: string; weeks: number };
+  profile: GoalProfile | null;
+  check: CheckResult | null;
+  plan: Plan | null;
+  weeks: {
+    n: number;
+    title: string;
+    level: string;
+    ready: boolean;
+    lessons: MapLesson[];
+    checkpoint: { href: string; state: "done" | "open" | "locked" };
+  }[];
+  finish: { title: string; state: "locked" | "open" | "done" };
+  /** The one "Continue" button. */
+  next: { href: string; label: string } | null;
+  progressPct: number;
+};

@@ -120,6 +120,10 @@ type Phase = "idle" | "loading" | "chapter" | "playing" | "paused" | "done";
 type Beat = "main" | "note" | "board";
 /** One spoken line and its clip. */
 type Line = { say: string; audio?: StepAudio };
+/** The caption for a line: what the clip says (its own language), else the English line. */
+const shownOf = (l: Line) => l.audio?.text?.trim() || l.say;
+/** A clip that fails to load in a non-English lesson is fetched again after these waits, then skipped. */
+const CLIP_RETRY_MS = [1000, 3000];
 type Step = TutorStep & {
   chapter: number;
   inChapter: number;
@@ -365,6 +369,7 @@ export function LessonTutor({
   autoStart = false,
   launcher: launcherMode = "pill",
   onClose,
+  lang,
 }: {
   plan: TutorPlan;
   lessonKey: string;
@@ -376,7 +381,10 @@ export function LessonTutor({
   launcher?: "pill" | "none";
   /** Told when the learner stops the tutor (the dock's ✕, or Esc on a practise page). */
   onClose?: () => void;
+  /** The lesson's language ("mr-IN"). Not English: a clip that won't load is skipped, never read in an English voice. */
+  lang?: string;
 }) {
+  const english = !lang || /^en/i.test(lang);
   const practise = plan.lesson.startsWith("practise/");
   /** The learner's voice (tutor-voice.ts); the plan's default until they choose. Only offered with an Indian recording. */
   const pickedVoice = useTutorVoice(plan.defaultVoice ?? "us");
@@ -660,9 +668,24 @@ export function LessonTutor({
    */
   const speak = useCallback(
     async (s: Line, token: number, onStart: () => void, onTime: (ms: number, times: number[]) => void) => {
-      const parts = s.say.trim().split(/\s+/);
+      // Captions follow what the voice says (`shownOf`); cues and the board count the words of `say`, so a clip in
+      // another language reports its timings to them in proportion.
+      const parts = shownOf(s).trim().split(/\s+/);
       const total = parts.length;
-      const url = s.audio ? await fetchClip(s.audio.src) : null;
+      const sayTotal = s.say.trim().split(/\s+/).length;
+      const toSay = (t: number[]) =>
+        sayTotal === total ? t : Array.from({ length: sayTotal }, (_, i) => t[Math.min(total - 1, Math.floor((i * total) / sayTotal))]);
+      // Another language: a clip that fails is fetched again (1 s, then 3 s), never read out in an English voice.
+      const local = !english || Boolean(s.audio?.text);
+      let url = s.audio ? await fetchClip(s.audio.src) : null;
+      if (s.audio && !url && local)
+        for (const wait of CLIP_RETRY_MS) {
+          await sleep(wait);
+          if (run.current !== token) return;
+          clips.current.delete(s.audio.src);
+          url = await fetchClip(s.audio.src);
+          if (url) break;
+        }
       if (run.current !== token) return;
 
       if (url) {
@@ -682,6 +705,7 @@ export function LessonTutor({
         if (ctx && ctx.state !== "running") await ctx.resume().catch(() => { });
         if (run.current !== token) return;
         let times = s.audio?.w && s.audio.w.length === total ? s.audio.w : null;
+        let sayTimes: number[] | null = null;
         await new Promise<void>((resolve) => {
           let raf = 0;
           const done = () => {
@@ -695,7 +719,8 @@ export function LessonTutor({
               let n = 0;
               while (n < total && times[n] <= ms + 40) n++;
               setWords(n);
-              onTime(ms, times);
+              sayTimes ??= toSay(times);
+              onTime(ms, sayTimes);
             }
             raf = requestAnimationFrame(tick);
           };
@@ -718,6 +743,19 @@ export function LessonTutor({
         return;
       }
 
+      if (s.audio && local) {
+        // The clip still won't load: show the line as a caption for about as long as it takes to read, then go on.
+        onStart();
+        setWords(total);
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, Math.min(12_000, 1200 + total * 320));
+          skip.current = () => {
+            clearTimeout(t);
+            resolve();
+          };
+        });
+        return;
+      }
       // Fallback: the browser's own voice, with a fake loudness for the orb.
       setVoice("browser");
       const times = estimateTimes(parts, (total / (WPM * 1.02)) * 60_000);
@@ -762,7 +800,7 @@ export function LessonTutor({
       });
       if (run.current === token) setWords(total);
     },
-    [fetchClip],
+    [fetchClip, english],
   );
 
   /* ── Ink ────────────────────────────────────────────────────────────── */
@@ -1497,9 +1535,15 @@ export function LessonTutor({
   const lines = step ? linesOf(step, tutorVoice) : [];
   const lineAt = Math.max(0, lines.findIndex((l) => l.beat === beat));
   const lineSay = lines[lineAt]?.say ?? "";
+  // The caption is what the voice says (a Hindi clip's own words); `words` counts those words.
+  const lineShown = lines[lineAt] ? shownOf(lines[lineAt]) : "";
+  const sayN = lineSay.split(/\s+/).filter(Boolean).length;
+  const shownN = lineShown.split(/\s+/).filter(Boolean).length;
+  /** `words` in words of `say`, which the progress bar and the board count. */
+  const sayWords = shownN && sayN !== shownN ? Math.round((words * sayN) / shownN) : words;
   // Captions show only the sentence being spoken, karaoke-style, so the
   // current word never scrolls out of the dock.
-  const sentences = lineSay.split(/(?<=[.!?])\s+/);
+  const sentences = lineShown.split(/(?<=[.!?।])\s+/);
   let before = 0;
   let sentence: string[] = [];
   let offset = 0;
@@ -1513,7 +1557,7 @@ export function LessonTutor({
   // Progress through the step counts every beat, so the bar never runs backwards between them.
   const lineWords = lines.map((l) => l.say.split(/\s+/).filter(Boolean).length);
   const stepWords = Math.max(1, lineWords.reduce((a, b) => a + b, 0));
-  const doneWords = lineWords.slice(0, lineAt).reduce((a, b) => a + b, 0) + words;
+  const doneWords = lineWords.slice(0, lineAt).reduce((a, b) => a + b, 0) + sayWords;
   const stepFrac = phase === "playing" || phase === "paused" ? Math.min(1, doneWords / stepWords) : 0;
   const orbMode: OrbMode =
     phase === "loading" || phase === "chapter" ? "thinking" : phase === "playing" ? "speaking" : "idle";
@@ -1539,10 +1583,10 @@ export function LessonTutor({
     ? Infinity
     : step.boardSay?.trim()
       ? beat === "board"
-        ? words
+        ? sayWords
         : 0
       : beat === "main"
-        ? words
+        ? sayWords
         : Infinity;
 
   return (

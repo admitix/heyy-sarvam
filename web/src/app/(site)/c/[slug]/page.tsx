@@ -6,13 +6,13 @@ import { Nav } from "@/components/v2/nav";
 import { SiteFooter } from "@/components/v2/site-footer";
 import { CourseOutline } from "@/components/courses/course-outline";
 import { AdviceBanner } from "@/components/courses/lesson-view";
-import { ResumeButton } from "@/components/courses/resume-button";
 import { getCourse } from "@/lib/courses/api";
+import { requestLang } from "@/lib/lang-server";
 import "../../heyy.css";
 
 export const dynamic = "force-dynamic";
 
-type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ new?: string }> };
+type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ new?: string; lang?: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
@@ -32,7 +32,8 @@ export default async function CoursePage({ params, searchParams }: Props) {
   if (!/^[a-z0-9-]{1,120}$/.test(slug)) notFound();
   const c = await getCourse(slug);
   if (!c) notFound();
-  const { new: fresh } = await searchParams;
+  const { new: fresh, lang: langQuery } = await searchParams;
+  const lang = await requestLang(langQuery);
 
   return (
     <>
@@ -62,7 +63,6 @@ export default async function CoursePage({ params, searchParams }: Props) {
               </span>
             )}
           </div>
-          <ResumeButton c={c} />
         </header>
         {c.advice_banner && (
           <div className="mt-6">
@@ -74,7 +74,7 @@ export default async function CoursePage({ params, searchParams }: Props) {
           {c.status === "failed" && !c.job ? (
             <p className="rounded-[var(--lv2-r-lg)] border border-[var(--lv2-ember)] p-5 text-[var(--lv2-ink-2)]">We couldn&rsquo;t finish this course. Ask for it again from the home page and we&rsquo;ll retry.</p>
           ) : (
-            <CourseOutline initial={c} fresh={fresh === "1"} />
+            <CourseOutline initial={c} fresh={fresh === "1"} lang={lang} />
           )}
         </div>
         {c.outcomes?.length > 0 && (

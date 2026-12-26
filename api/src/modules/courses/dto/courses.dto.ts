@@ -1,5 +1,21 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import {
+    ArrayMaxSize,
+    Equals,
+    IsArray,
+    IsDefined,
+    IsIn,
+    IsInt,
+    IsObject,
+    IsOptional,
+    IsString,
+    Matches,
+    Max,
+    MaxLength,
+    Min,
+    MinLength,
+    ValidateNested,
+} from 'class-validator';
 import { STREAMS } from '../course-ai';
 
 export const SLUG = /^[a-z0-9-]{1,120}$/;
@@ -97,4 +113,128 @@ export class DictateDto {
     @IsOptional()
     @IsIn(LANGS)
     lang?: (typeof LANGS)[number];
+}
+
+/* ── Goal interview, quick check and plan (course-journey.ts) ───────── */
+
+export const GOAL_LEVELS = [0, 1, 2, 3] as const;
+export const GOAL_MINUTES = [5, 10, 15, 20] as const;
+export const GOAL_SLOTS = ['morning', 'afternoon', 'evening', 'night'] as const;
+/** A calendar date, YYYY-MM-DD (checked to be a real date by the service). */
+export const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The goal interview's answers, as the learner gave them (typed or dictated). */
+export class GoalAnswersDto {
+    /** "What do you want to be able to do?" */
+    @IsString()
+    @MinLength(1)
+    @MaxLength(300)
+    do: string;
+
+    /** "By when, and what happens then?" */
+    @IsString()
+    @MaxLength(300)
+    by: string;
+
+    /** "Why does this matter to you?" */
+    @IsString()
+    @MaxLength(300)
+    why: string;
+
+    /** "What do you already know?" 0 new, 1 heard of it, 2 used it, 3 confident. */
+    @IsIn(GOAL_LEVELS)
+    know: (typeof GOAL_LEVELS)[number];
+
+    @IsIn(GOAL_MINUTES)
+    minutes: (typeof GOAL_MINUTES)[number];
+
+    @IsIn(GOAL_SLOTS)
+    slot: (typeof GOAL_SLOTS)[number];
+
+    /** "Tell me about your work or interests." */
+    @IsString()
+    @MaxLength(300)
+    context: string;
+}
+
+export class GoalHeardDto {
+    /** The age gate: the interview is for adults only (the site stops under-18s before any call). */
+    @Equals(true)
+    adult: true;
+
+    @IsDefined()
+    @IsObject()
+    @ValidateNested()
+    @Type(() => GoalAnswersDto)
+    answers: GoalAnswersDto;
+
+    @IsOptional()
+    @IsIn(LANGS)
+    lang?: (typeof LANGS)[number];
+
+    @IsOptional()
+    @IsIn(['native', 'latin'])
+    script?: 'native' | 'latin';
+}
+
+/** The goal profile as the "Here's what I heard" card sends it back, edited or not. */
+export class GoalProfileDto {
+    @IsString()
+    @MinLength(1)
+    @MaxLength(140)
+    outcome: string;
+
+    @IsOptional()
+    @Matches(ISO_DATE)
+    deadline: string | null;
+
+    @IsString()
+    @MaxLength(140)
+    deadlineText: string;
+
+    @IsString()
+    @MaxLength(140)
+    why: string;
+
+    @IsIn(GOAL_LEVELS)
+    level: (typeof GOAL_LEVELS)[number];
+
+    @IsIn(GOAL_MINUTES)
+    minutesPerDay: (typeof GOAL_MINUTES)[number];
+
+    @IsIn(GOAL_SLOTS)
+    slot: (typeof GOAL_SLOTS)[number];
+
+    @IsString()
+    @MaxLength(140)
+    context: string;
+
+    @IsIn(LANGS)
+    language: (typeof LANGS)[number];
+}
+
+export class GoalDto {
+    @IsDefined()
+    @IsObject()
+    @ValidateNested()
+    @Type(() => GoalProfileDto)
+    profile: GoalProfileDto;
+}
+
+export class CheckAnswerDto {
+    @Matches(/^q[0-9]{1,2}$/)
+    id: string;
+
+    @IsInt()
+    @Min(0)
+    @Max(3)
+    choice: number;
+}
+
+export class CheckAnswersDto {
+    @IsArray()
+    @ArrayMaxSize(10)
+    @ValidateNested({ each: true })
+    @Type(() => CheckAnswerDto)
+    answers: CheckAnswerDto[];
 }

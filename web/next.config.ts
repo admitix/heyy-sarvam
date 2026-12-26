@@ -29,7 +29,12 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   output: "standalone",
   async rewrites() {
-    return [{ source: "/api/v1/:path*", destination: `${API}/:path*` }];
+    return [
+      { source: "/api/v1/:path*", destination: `${API}/:path*` },
+      // Production serves /course-media/* from the media bucket at the load balancer, before this app. Locally the
+      // same paths (lesson art, the demo video, the Hey Coach wake model) come from the live site.
+      { source: "/course-media/:path*", destination: "https://heyy.coach/course-media/:path*" },
+    ];
   },
   async headers() {
     return [

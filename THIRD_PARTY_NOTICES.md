@@ -17,7 +17,7 @@ Heed's, unmodified. `detector.ts` is a TypeScript adaptation.
   [`web/src/lib/v2/clarify/wake/LICENSE-heed`](web/src/lib/v2/clarify/wake/LICENSE-heed)
 - Notice: [`web/src/lib/v2/clarify/wake/NOTICE-heed`](web/src/lib/v2/clarify/wake/NOTICE-heed)
 
-The wake-word model (`web/public/hey-coach/wake.onnx`) was trained with Heed's tooling.
+The wake-word model (`wake.onnx`, served from `/course-media/hey-coach/`) was trained with Heed's tooling.
 
 ### Departure Mono (MIT)
 

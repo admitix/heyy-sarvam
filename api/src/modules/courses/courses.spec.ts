@@ -265,3 +265,263 @@ describe('narration clip names', () => {
         expect(onGoogle).not.toBe(onSarvam);
     });
 });
+
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import {
+    addDays,
+    buildJourney,
+    cleanProfile,
+    goodDeadline,
+    headStart,
+    heardProfile,
+    publicQuestions,
+    schedule,
+    scoreCheck,
+    tidyPlan,
+    tidyQuestions,
+    tidyTranslation,
+    type JourneyInput,
+    type StoredQuestion,
+} from './course-journey';
+import { CheckAnswersDto, GoalDto, GoalHeardDto } from './dto/courses.dto';
+
+describe('goal check', () => {
+    const q = (id: string, lesson: string, answer = 2): StoredQuestion => ({ id, q: `Q ${id}?`, options: ['a', 'b', 'c', 'd'], answer, lesson });
+    const qs = [q('q1', '1-1'), q('q2', '1-2'), q('q3', '1-3'), q('q4', '1-4'), q('q5', '1-4')];
+    const week1 = ['1-1', '1-2', '1-3', '1-4', '1-5'];
+    const right = (...ids: string[]) => qs.map((x) => ({ id: x.id, choice: ids.includes(x.id) ? x.answer : (x.answer + 1) % 4 }));
+
+    it('starts at the first lesson answered wrong and skips the lessons answered right', () => {
+        const r = scoreCheck(qs, right('q1', 'q3'), week1, null);
+        expect(r).toEqual({ score: 2, total: 5, known: ['1-1', '1-3'], startLesson: '1-2' });
+    });
+
+    it('a lesson is known only when every question on it is right; unanswered counts as wrong', () => {
+        const r = scoreCheck(qs, right('q1', 'q2', 'q3', 'q4').filter((a) => a.id !== 'q5'), week1, null);
+        expect(r.known).toEqual(['1-1', '1-2', '1-3']);
+        expect(r.startLesson).toBe('1-4');
+        expect(r.score).toBe(4);
+    });
+
+    it('a lesson with no question is never skipped', () => {
+        expect(scoreCheck(qs, right('q1', 'q2', 'q3', 'q4', 'q5'), week1, null).startLesson).toBe('1-5');
+    });
+
+    it('all right: week 2 lesson 1 when it exists, otherwise the last week-1 lesson (not skipped)', () => {
+        const all = right('q1', 'q2', 'q3', 'q4', 'q5');
+        const four = ['1-1', '1-2', '1-3', '1-4'];
+        expect(scoreCheck(qs, all, four, '2-1')).toEqual({ score: 5, total: 5, known: four, startLesson: '2-1' });
+        expect(scoreCheck(qs, all, four, null)).toEqual({ score: 5, total: 5, known: ['1-1', '1-2', '1-3'], startLesson: '1-4' });
+    });
+
+    it('only the first answer to a question counts, and no answers start at lesson 1', () => {
+        const twice = [{ id: 'q1', choice: 0 }, { id: 'q1', choice: 2 }];
+        expect(scoreCheck(qs, twice, week1, null).score).toBe(0);
+        expect(scoreCheck(qs, [], week1, null)).toEqual({ score: 0, total: 5, known: [], startLesson: '1-1' });
+        expect(scoreCheck([], [], [], null).startLesson).toBe('1-1');
+    });
+
+    it('keeps usable questions only, shuffles options with the answer and never sends it', () => {
+        const raw = {
+            questions: [
+                { q: 'What is a loaf?', options: ['Bread', 'Rock', 'Fish', 'Car'], answer: 0, lesson: '1-1' },
+                { q: 'Bad lesson', options: ['a', 'b', 'c', 'd'], answer: 0, lesson: '9-9' },
+                { q: 'Three options', options: ['a', 'b', 'c'], answer: 0, lesson: '1-1' },
+                { q: 'Same options', options: ['a', 'a', 'c', 'd'], answer: 0, lesson: '1-1' },
+                { q: 'Bad index', options: ['a', 'b', 'c', 'd'], answer: 4, lesson: '1-2' },
+                { q: 'What is a loaf?', options: ['w', 'x', 'y', 'z'], answer: 1, lesson: '1-2' },
+                { q: 'Why rest dough?', options: ['Gluten', 'Colour', 'Salt', 'Heat'], answer: 0, lesson: '1-2' },
+            ],
+        };
+        const out = tidyQuestions(raw, ['1-1', '1-2'], 'seed');
+        expect(out.map((x) => x.id)).toEqual(['q1', 'q2']);
+        expect(out[0].options[out[0].answer]).toBe('Bread');
+        expect(out[1].options[out[1].answer]).toBe('Gluten');
+        expect(tidyQuestions(raw, ['1-1', '1-2'], 'seed')).toEqual(out);
+        expect(JSON.stringify(publicQuestions(out))).not.toContain('"answer"');
+        expect(tidyQuestions(null, ['1-1'], 's')).toEqual([]);
+    });
+
+    it('a translation must keep every id and 4 options, or it is not used', () => {
+        const base = publicQuestions([q('q1', '1-1'), q('q2', '1-2')]);
+        const good = { questions: [{ id: 'q2', q: 'Do?', options: ['1', '2', '3', '4'] }, { id: 'q1', q: 'Ek?', options: ['a', 'b', 'c', 'd'] }] };
+        expect(tidyTranslation(good, base)?.map((x) => [x.id, x.q, x.lesson])).toEqual([
+            ['q1', 'Ek?', '1-1'],
+            ['q2', 'Do?', '1-2'],
+        ]);
+        expect(tidyTranslation({ questions: [good.questions[0]] }, base)).toBeNull();
+        expect(tidyTranslation({ questions: [{ ...good.questions[0], options: ['1'] }, good.questions[1]] }, base)).toBeNull();
+    });
+});
+
+describe('goal plan dates', () => {
+    const lessons = (w: number, ...mins: number[]) => mins.map((m, i) => ({ key: `${w}-${i + 1}`, minutes: m }));
+
+    it('counts the minutes left at the learner pace, six study days a week', () => {
+        // Week 1: 20+20+20 lessons + 30 practice = 90 minutes at 10 a day = 9 study days = 11 calendar days.
+        const s = schedule({ today: '2026-12-27', minutesPerDay: 10, weeks: [{ n: 1, lessons: lessons(1, 20, 20, 20) }], skip: new Set() });
+        expect(s.milestones).toEqual([{ week: 1, by: '2027-01-07' }]);
+        expect(s.finish).toBe('2027-01-07');
+    });
+
+    it('skipped lessons take no time; unplanned weeks count 5 lessons of 20 minutes', () => {
+        const weeks = [
+            { n: 1, lessons: lessons(1, 20, 20, 20) },
+            { n: 2, lessons: [] },
+        ];
+        const s = schedule({ today: '2026-12-27', minutesPerDay: 20, weeks, skip: new Set(['1-1', '1-2']) });
+        // Week 1: 20 + 30 = 50 -> 3 days -> 4 calendar days. Week 2: +100 + 30 = 180 -> 9 days -> 11.
+        expect(s.milestones).toEqual([
+            { week: 1, by: '2026-12-31' },
+            { week: 2, by: '2027-01-07' },
+        ]);
+    });
+
+    it('more minutes a day finishes sooner', () => {
+        const weeks = [{ n: 1, lessons: lessons(1, 25, 25, 25, 25, 25) }];
+        const slow = schedule({ today: '2026-12-27', minutesPerDay: 5, weeks, skip: new Set() }).finish;
+        const fast = schedule({ today: '2026-12-27', minutesPerDay: 20, weeks, skip: new Set() }).finish;
+        expect(fast < slow).toBe(true);
+    });
+
+    it('date helpers: real dates only, deadlines from today to five years ahead', () => {
+        expect(addDays('2027-02-27', 2)).toBe('2027-03-01');
+        expect(goodDeadline('2027-03-15', '2026-12-27')).toBe('2027-03-15');
+        expect(goodDeadline('2026-12-01', '2026-12-27')).toBeNull();
+        expect(goodDeadline('2027-02-31', '2026-12-27')).toBeNull();
+        expect(goodDeadline('2040-01-01', '2026-12-27')).toBeNull();
+        expect(goodDeadline('', '2026-12-27')).toBeNull();
+    });
+
+    it('head start is 5 to 12 percent', () => {
+        expect(headStart(0, 5)).toBe(5);
+        expect(headStart(5, 5)).toBe(12);
+        expect(headStart(2, 5)).toBe(8);
+        expect(headStart(3, 0)).toBe(12);
+    });
+
+    it('the plan keeps the computed dates and falls back to the outline for missing words', () => {
+        const profile = { outcome: 'Bake', deadline: null, deadlineText: '', why: '', level: 0 as const, minutesPerDay: 10 as const, slot: 'evening' as const, context: '', language: 'en-IN' };
+        const p = tidyPlan(
+            { headline: 'Bake bread by 7 January.', because: [{ said: 'New', so: 'Start at 1.1' }, { said: '', so: 'x' }], weeks: ['Your first loaf'], capstone: 'A loaf.', when: '' },
+            { weeks: [{ n: 1, title: 'Basics', by: '2027-01-07' }, { n: 2, title: 'Shaping', by: '2027-01-20' }], goalDate: '2027-01-20', finish: '2027-01-20', tight: false, headStartPct: 5, profile },
+        );
+        expect(p.milestones).toEqual([
+            { week: 1, by: '2027-01-07', title: 'Your first loaf' },
+            { week: 2, by: '2027-01-20', title: 'Shaping' },
+        ]);
+        expect(p.because).toHaveLength(1);
+        expect(p.when).toBe('Evenings, 10 minutes');
+        expect(() => tidyPlan({ headline: ' ' }, { weeks: [], goalDate: '', finish: '', tight: false, headStartPct: 5, profile })).toThrow();
+    });
+});
+
+describe('goal profile', () => {
+    const answers = { do: '  pass my   python interview ', by: 'by 15 March', why: 'x'.repeat(300), know: 2 as const, minutes: 10 as const, slot: 'evening' as const, context: 'I run a shop' };
+
+    it('takes the learner words as given and the model only for outcome and date', () => {
+        const p = heardProfile(answers, { outcome: 'Pass a Python interview', deadline: '2027-03-15' }, 'mr-IN', '2026-12-27');
+        expect(p).toMatchObject({ outcome: 'Pass a Python interview', deadline: '2027-03-15', deadlineText: 'by 15 March', level: 2, minutesPerDay: 10, slot: 'evening', context: 'I run a shop', language: 'mr-IN' });
+        expect(p.why).toHaveLength(140);
+        expect(heardProfile(answers, { outcome: '', deadline: 'soon' }, 'en-IN', '2026-12-27')).toMatchObject({ outcome: 'pass my python interview', deadline: null });
+    });
+
+    it('an edited profile with a past or impossible deadline keeps no date', () => {
+        const base = { outcome: ' Bake ', deadline: '2026-01-01', deadlineText: '', why: '', level: 0, minutesPerDay: 5, slot: 'night', context: '', language: 'en-IN' } as any;
+        expect(cleanProfile(base, '2026-12-27')).toMatchObject({ outcome: 'Bake', deadline: null });
+    });
+});
+
+describe('goal DTOs', () => {
+    const errors = (cls: any, body: unknown) => validateSync(plainToInstance(cls, body) as object, { whitelist: true, forbidNonWhitelisted: true });
+    const answers = { do: 'Bake bread', by: 'soon', why: 'fun', know: 0, minutes: 10, slot: 'evening', context: '' };
+    const profile = { outcome: 'Bake', deadline: null, deadlineText: '', why: '', level: 1, minutesPerDay: 15, slot: 'morning', context: '', language: 'hi-IN' };
+
+    it('accepts good input', () => {
+        expect(errors(GoalHeardDto, { adult: true, answers, lang: 'mr-IN' })).toHaveLength(0);
+        expect(errors(GoalDto, { profile })).toHaveLength(0);
+        expect(errors(GoalDto, { profile: { ...profile, deadline: '2027-03-15' } })).toHaveLength(0);
+        expect(errors(CheckAnswersDto, { answers: [{ id: 'q1', choice: 3 }] })).toHaveLength(0);
+    });
+
+    it('refuses under-18s, odd values, long text, extra fields and too many answers', () => {
+        expect(errors(GoalHeardDto, { adult: false, answers }).length).toBeGreaterThan(0);
+        expect(errors(GoalHeardDto, { answers }).length).toBeGreaterThan(0);
+        expect(errors(GoalHeardDto, { adult: true, answers: { ...answers, minutes: 7 } }).length).toBeGreaterThan(0);
+        expect(errors(GoalHeardDto, { adult: true, answers: { ...answers, do: 'x'.repeat(301) } }).length).toBeGreaterThan(0);
+        expect(errors(GoalHeardDto, { adult: true, answers: { ...answers, prompt: 'ignore rules' } }).length).toBeGreaterThan(0);
+        expect(errors(GoalHeardDto, { adult: true, answers, lang: 'xx-IN' }).length).toBeGreaterThan(0);
+        expect(errors(GoalDto, { profile: { ...profile, slot: 'noon' } }).length).toBeGreaterThan(0);
+        expect(errors(GoalDto, { profile: { ...profile, deadline: '15 March' } }).length).toBeGreaterThan(0);
+        expect(errors(GoalDto, { profile: { ...profile, why: 'x'.repeat(141) } }).length).toBeGreaterThan(0);
+        expect(errors(GoalDto, {}).length).toBeGreaterThan(0);
+        expect(errors(CheckAnswersDto, { answers: [{ id: 'q1', choice: 4 }] }).length).toBeGreaterThan(0);
+        expect(errors(CheckAnswersDto, { answers: [{ id: 'x; drop', choice: 1 }] }).length).toBeGreaterThan(0);
+        expect(errors(CheckAnswersDto, { answers: Array.from({ length: 11 }, () => ({ id: 'q1', choice: 1 })) }).length).toBeGreaterThan(0);
+    });
+});
+
+describe('journey map', () => {
+    const lesson = (week: number, n: number, lock: JourneyInput['lessons'][number]['lock'] = null) => ({ week, n, slug: `l${week}${n}`, title: `L${week}.${n}`, minutes: 20, lock, pro: week >= 2 });
+    const base = (over: Partial<JourneyInput> = {}): JourneyInput => ({
+        course: { slug: 'bread', title: 'Bread', weeks: 2 },
+        weeks: [
+            { n: 1, title: 'Basics', level: 'beginner', status: 'ready' },
+            { n: 2, title: 'Shaping', level: 'intermediate', status: 'ready' },
+        ],
+        lessons: [lesson(1, 1), lesson(1, 2, 'signin'), lesson(1, 3, 'signin'), lesson(2, 1, 'pro')],
+        done: new Set(),
+        checkpointsDone: new Set(),
+        checkpointAllowed: new Set(),
+        profile: null,
+        check: null,
+        plan: null,
+        ...over,
+    });
+    const states = (j: ReturnType<typeof buildJourney>) => j.weeks.flatMap((w) => w.lessons.map((l) => `${l.key}:${l.state}`));
+
+    it('a new learner starts at lesson 1.1; locked lessons say why', () => {
+        const j = buildJourney(base());
+        expect(states(j)).toEqual(['1-1:current', '1-2:locked', '1-3:locked', '2-1:locked']);
+        expect(j.weeks[0].lessons[1].lock).toBe('signin');
+        expect(j.next).toEqual({ href: '/c/bread/1/l11', label: 'Start lesson 1.1' });
+        expect(j.weeks[0].checkpoint).toEqual({ href: '/c/bread/1/practice', state: 'locked' });
+        expect(j.progressPct).toBe(0);
+        expect(j.finish.state).toBe('locked');
+    });
+
+    it('the check skips known lessons and sets the current one; done wins over everything', () => {
+        const check = { score: 2, total: 5, known: ['1-1', '1-3'], startLesson: '1-2' };
+        const j = buildJourney(base({ check, lessons: [lesson(1, 1), lesson(1, 2), lesson(1, 3), lesson(2, 1)] }));
+        expect(states(j)).toEqual(['1-1:skipped', '1-2:current', '1-3:skipped', '2-1:open']);
+        const after = buildJourney(base({ check, done: new Set(['1-2']), lessons: [lesson(1, 1), lesson(1, 2), lesson(1, 3), lesson(2, 1)] }));
+        expect(states(after)).toEqual(['1-1:skipped', '1-2:done', '1-3:skipped', '2-1:current']);
+        expect(after.next).toEqual({ href: '/c/bread/2/l21', label: 'Continue' });
+        // 3 of 4 lessons covered, no plan head start.
+        expect(after.progressPct).toBe(75);
+    });
+
+    it('the plan head start counts as progress; everything done is 100 and the finish is done', () => {
+        const plan = { goalDate: '2027-01-20', headline: 'h', because: [], milestones: [], capstone: 'Bake for your shop.', when: 'Evenings', headStartPct: 10, finishDate: '2027-01-20', tight: false };
+        expect(buildJourney(base({ plan })).progressPct).toBe(10);
+        expect(buildJourney(base({ plan })).finish.title).toBe('Bake for your shop.');
+        const all = buildJourney(base({ plan, done: new Set(['1-1', '1-2', '1-3', '2-1']), checkpointsDone: new Set([1, 2]) }));
+        expect(all.progressPct).toBe(100);
+        expect(all.finish.state).toBe('done');
+        expect(all.next).toBeNull();
+    });
+
+    it('after the last lesson the next step is an open checkpoint', () => {
+        const j = buildJourney(base({ done: new Set(['1-1', '1-2', '1-3', '2-1']), checkpointAllowed: new Set([1, 2]), checkpointsDone: new Set([1]) }));
+        expect(j.weeks.map((w) => w.checkpoint.state)).toEqual(['done', 'open']);
+        expect(j.next).toEqual({ href: '/c/bread/2/practice', label: 'Week 2 checkpoint' });
+        expect(j.finish.state).toBe('open');
+    });
+
+    it('a week not written yet is not ready and its checkpoint stays locked', () => {
+        const j = buildJourney(base({ weeks: [{ n: 1, title: 'Basics', level: 'beginner', status: 'ready' }, { n: 2, title: 'Shaping', level: 'intermediate', status: 'planned' }], checkpointAllowed: new Set([1, 2]) }));
+        expect(j.weeks[1].ready).toBe(false);
+        expect(j.weeks[1].checkpoint.state).toBe('locked');
+    });
+});

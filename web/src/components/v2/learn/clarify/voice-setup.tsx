@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Mic, RotateCcw, X } from "lucide-react";
 import { Modal } from "@/components/ui/modal";
 import { cn } from "@/lib/utils";
-import { WakeWordDetector } from "@/lib/v2/clarify/wake/detector";
+import { MODEL_BASE, WakeWordDetector } from "@/lib/v2/clarify/wake/detector";
 import { SetupMic, type Take } from "@/lib/v2/clarify/wake/capture";
 import { loadVoiceBank, saveVoiceProfile, trainVoice, useVoiceProfile } from "@/lib/v2/clarify/wake/voice-profile";
 
@@ -144,7 +144,7 @@ export function VoiceSetup({ onClose }: { signedIn?: boolean; onClose: (tuned: b
       const d = await detector.current!;
       const meta = d.wakeMeta;
       if (d.canPersonalise && meta.head && meta.voice_bank && meta.model_id) {
-        const bank = await loadVoiceBank(BASE, meta.voice_bank);
+        const bank = await loadVoiceBank(MODEL_BASE, meta.voice_bank);
         const wake: Float32Array[][] = [];
         const other: Float32Array[] = [];
         for (const t of takes.current) {

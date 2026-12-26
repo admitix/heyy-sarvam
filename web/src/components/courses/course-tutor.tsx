@@ -18,7 +18,7 @@ export function CourseTutor({ plan, lessonKey, lang }: { plan: TutorPlan; lesson
   const full = { ...plan, defaultVoice: "in" as const };
   return (
     <>
-      <LessonTutor plan={full} lessonKey={lessonKey} />
+      <LessonTutor plan={full} lessonKey={lessonKey} lang={lang} />
       {clarifyOn(lessonKey) && (
         <HeyCoach
           lessonKey={lessonKey}

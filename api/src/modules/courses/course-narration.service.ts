@@ -44,7 +44,8 @@ const storeId = (lessonId: string, v: VoiceId) => `cn-${lessonId}-${v.toLowerCas
 /** Rough length of a clip before it exists, so the tutor can schedule the board. */
 const estimateMs = (text: string) => Math.round((text.trim().split(/\s+/).length / WPM) * 60_000);
 
-type Stored = { ms: number };
+/** A made clip: its length, and the line the voice said (languages other than English; for captions). */
+type Stored = { ms: number; spoken: string | null };
 
 @Injectable()
 export class CourseNarrationService {
@@ -74,18 +75,19 @@ export class CourseNarrationService {
         return v;
     }
 
-    /** Clips already made for a lesson in one language: clip -> length. */
+    /** Clips already made for a lesson in one language: clip -> length and spoken line. */
     async recorded(lessonId: string, v: VoiceId): Promise<Map<string, Stored>> {
-        const rows: { clip: string; ms: number }[] = await this.db.query(
-            `SELECT clip, ms FROM course_narration WHERE lesson_id = $1 AND voice = $2`,
+        const rows: { clip: string; ms: number; spoken: string | null }[] = await this.db.query(
+            `SELECT clip, ms, spoken FROM course_narration WHERE lesson_id = $1 AND voice = $2`,
             [lessonId, v],
         );
-        return new Map(rows.map((r) => [r.clip, { ms: r.ms }]));
+        return new Map(rows.map((r) => [r.clip, { ms: r.ms, spoken: r.spoken ?? null }]));
     }
 
     /**
      * The plan with clip URLs attached (the shape the site's LessonTutor plays), in the learner's language: made clips
-     * point at their stored file; the rest at the narration endpoint, which makes them when first fetched.
+     * point at their stored file; the rest at the narration endpoint, which makes them when first fetched. A made clip
+     * in a language other than English carries `text`, the line the voice said, for the caption.
      */
     async attach(plan: TutorPlan, lessonId: string, apiBase: string, lang: string) {
         const v: VoiceId = isVoice(lang) ? lang : 'en-IN';
@@ -96,7 +98,7 @@ export class CourseNarrationService {
             const key = clipKey(v, text, voice);
             const got = have.get(key);
             return got
-                ? { src: store.url(storeId(lessonId, v), `${key}.mp3`), ms: got.ms }
+                ? { src: store.url(storeId(lessonId, v), `${key}.mp3`), ms: got.ms, ...(v !== 'en-IN' && got.spoken ? { text: got.spoken } : {}) }
                 : { src: `${apiBase}/courses/narration/${lessonId}/${v}/${key}.mp3`, ms: estimateMs(text) };
         };
         const name = languageOf(v);
@@ -176,9 +178,9 @@ export class CourseNarrationService {
         await this.store().put(storeId(lessonId, v), `${key}.mp3`, mp3);
         const usd = ttsUsd(chars, languageOf(v).tts) + (said?.model ? chatUsd(said.usage, said.model) : 0);
         await this.db.query(
-            `INSERT INTO course_narration (lesson_id, voice, clip, ms, chars, cost_usd) VALUES ($1,$2,$3,$4,$5,$6)
-             ON CONFLICT (lesson_id, voice, clip) DO UPDATE SET ms = EXCLUDED.ms`,
-            [lessonId, v, key, ms, chars, usd],
+            `INSERT INTO course_narration (lesson_id, voice, clip, ms, chars, cost_usd, spoken) VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (lesson_id, voice, clip) DO UPDATE SET ms = EXCLUDED.ms, spoken = EXCLUDED.spoken`,
+            [lessonId, v, key, ms, chars, usd, spoken],
         );
         await this.db.query(`UPDATE course_lessons SET cost_usd = cost_usd + $2 WHERE id = $1`, [lessonId, usd]);
         if (courseId) await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [courseId, usd]);

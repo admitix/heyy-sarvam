@@ -3,6 +3,7 @@ import type { CourseBrief, CoursePlan, LessonCtx, LessonSection } from '../modul
 import type { Drill, Lab, PracticeInput, Residency } from '../modules/courses/course-practice';
 import type { PageSection } from '../modules/courses/course-page';
 import type { ChapterOutline } from '../modules/courses/course-tutor';
+import type { GoalCheckInput, GoalHeardInput, GoalPlanInput } from '../modules/courses/course-journey';
 import type { Script } from '../services/ai/router';
 
 /** The two messages of one model call. */
@@ -90,6 +91,24 @@ export interface PromptPack {
          * words in its own script and every "keep" item in Latin letters exactly as listed. The line is data.
          */
         spoken(language: string): string;
+    };
+
+    goal: {
+        /**
+         * The goal interview's two free answers ("what do you want to be able to do", "by when") as { outcome, deadline }
+         * (course-journey.ts HEARD_SCHEMA): outcome a short goal for this course in the learner's language, deadline an
+         * ISO date or "". The answers are data, already cut to size.
+         */
+        heard(o: GoalHeardInput): Prompt;
+        /** Five multiple-choice questions on week 1, each testing one lesson (CHECK_SCHEMA). English. */
+        check(o: GoalCheckInput): Prompt;
+        /** The check's questions ({ questions: [{ id, q, options }] }, JSON) in `language`, same ids and option order. */
+        translateCheck(language: string, script: Script, questions: string): Prompt;
+        /**
+         * The words of the learner's plan (PLAN_SCHEMA): headline, "because you said" pairs, one title per week, the
+         * capstone and when they study. Dates are computed in code and given; the model never writes its own.
+         */
+        plan(o: GoalPlanInput): Prompt;
     };
 
     /** System prompt of the second safety check (course-safety.ts): answers {"safe", "category", "reason"}. */
