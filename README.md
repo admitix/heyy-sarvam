@@ -25,21 +25,45 @@ track **Resolution 04: Learn a New Skill**.
 - **11 languages.** English, Hindi, Bengali, Tamil, Telugu, Kannada, Malayalam, Marathi,
   Gujarati, Punjabi and Odia. The page, the tutor's voice and Hey Coach all follow the
   learner's choice.
-- **No account needed.** A signed, HttpOnly cookie keeps progress and notes.
+- **Free to start.** Lesson 1 of every course needs no account. A free account opens
+  week 1, Hey Coach and practice; Pro opens every week.
 
-## Sarvam AI in every step
+## Try it in 60 seconds
 
-| Step | Sarvam product | Where |
+1. Open **https://heyy.coach** and pick your language at the top (11 languages).
+2. Open any course and its first lesson: no account needed. Press **Teach me this lesson**:
+   the tutor reads it aloud in your language (Bulbul) while a pen marks the page.
+3. Create a free account to ask **Hey Coach**: say "Hey Coach" (or press Ask) and ask a
+   doubt out loud. Saaras hears it, Sarvam 105B answers on a blackboard, Bulbul speaks it.
+4. Type any subject in the ask box on the home page to get a new course (free account).
+
+## Sarvam AI products and where the code calls them
+
+Every Sarvam call is in this repository. Links point at the exact function.
+
+| Sarvam product | What it does in heyy.coach | Called from |
 | --- | --- | --- |
-| Understand the request, plan the course, write and review lessons, write tutor scripts, practice and grading | **Sarvam 105B** (`sarvam-105b`) | `api/src/services/sarvam/sarvam.ts` (`llmGenerate`, `llmJson`) |
-| Hey Coach: check the question, write the answer, review it | **Sarvam 105B** | `api/src/modules/coach_clarify/providers/sarvam.ts` |
-| Hear the learner's question, detect the language spoken | **Saaras v4** (`saaras:v4`) | `transcribe()` in `sarvam.ts` |
-| Voice the tutor and Hey Coach, per language | **Bulbul** (`bulbul:v4-flash`, `bulbul:v3`) | `speak()` in `sarvam.ts` |
-| Translate lessons and tutor lines | **Sarvam Translate** (`sarvam-translate:v1`) | `translate()` in `sarvam.ts` |
-| Second, independent safety check on every request and lesson | **Gemma 4** on Sarvam Token Factory (`gemma4`) | course safety check |
-| Match a request to an existing course; match a question to an earlier answer | **EmbeddingGemma** on Sarvam Token Factory (`embeddinggemma-2`) | `embedText()` in `sarvam.ts` |
+| **Sarvam 105B** (`sarvam-105b`, chat completions with strict JSON Schema) | Understands the request, plans the course, writes and reviews every lesson, writes the tutor's chapter-by-chapter plan, writes weekly practice and grades it | [`llmGenerate`](api/src/services/sarvam/sarvam.ts#L141), [`llmJson`](api/src/services/sarvam/sarvam.ts#L201); pipeline steps [`intake`](api/src/modules/courses/course-ai.ts#L222), [`judgeSame`](api/src/modules/courses/course-ai.ts#L233), [`writeLesson`](api/src/modules/courses/course-ai.ts#L326), [`reviewLesson`](api/src/modules/courses/course-ai.ts#L342), [`writeTutorPlan`](api/src/modules/courses/course-tutor.ts#L408), [`writePractice`](api/src/modules/courses/course-practice.ts#L97), [`gradeTask`](api/src/modules/courses/course-practice.ts#L291) |
+| **Sarvam 105B** for Hey Coach | Checks the question is about the lesson, picks an earlier answer to reuse, writes the blackboard answer, reviews it | [`SarvamClarify.json`](api/src/modules/coach_clarify/providers/sarvam.ts#L44); [`guard`](api/src/modules/coach_clarify/coach-clarify.service.ts#L377), [`findReuse`](api/src/modules/coach_clarify/coach-clarify.service.ts#L403), [`teach`](api/src/modules/coach_clarify/coach-clarify.service.ts#L477) |
+| **Saaras v4** (`saaras:v4`, speech to text) | Hears the learner's spoken question in any of 11 languages and detects which one | [`transcribeQuestion`](api/src/modules/coach_clarify/providers/sarvam.ts#L92), [`transcribe`](api/src/services/sarvam/sarvam.ts#L327) |
+| **Bulbul** (`bulbul:v4-flash`, `bulbul:v3`, text to speech) | The tutor's voice and Hey Coach's voice, per language, made on first play and stored | [`speak`](api/src/services/sarvam/sarvam.ts#L285), [`synthesise`](api/src/modules/coach_clarify/providers/sarvam.ts#L107), narration [`clip`](api/src/modules/courses/course-narration.service.ts#L110) |
+| **Mayura / Sarvam Translate** (`sarvam-translate:v1`) | Translates each lesson once per language, the tutor's lines before they are voiced, and Hey Coach's answers | [`translate`](api/src/services/sarvam/sarvam.ts#L394), lesson [`translation`](api/src/modules/courses/courses.controller.ts#L166), Hey Coach [`inLanguageBoard`](api/src/modules/coach_clarify/coach-clarify.service.ts#L642) |
+| **Token Factory: Gemma 4** (`gemma4`) | A second, independent safety check on every course request and every lesson before it is published | [`gemmaSafety`](api/src/modules/courses/course-safety.ts#L28) |
+| **Token Factory: EmbeddingGemma 2** (`embeddinggemma-2`, `/v2/embeddings`) | Matches a request to a course that already exists, and a Hey Coach question to an earlier answer | [`embedText`](api/src/services/sarvam/sarvam.ts#L230), [`embed`](api/src/modules/courses/course-ai.ts#L352), [`SarvamClarify.embed`](api/src/modules/coach_clarify/providers/sarvam.ts#L82) |
 
-All calls go to `https://api.sarvam.ai` with the `api-subscription-key` header.
+All calls go to `https://api.sarvam.ai` ([`SARVAM_BASE`](api/src/services/sarvam/sarvam.ts#L14))
+with the `api-subscription-key` header read from `SARVAM_API_KEY`.
+
+### How a course is made
+
+```
+request ─► Sarvam 105B intake ─► Gemma 4 safety ─► EmbeddingGemma match (reuse a course?)
+        ─► Sarvam 105B plan ─► per lesson: write ─► review ─► Gemma 4 safety ─► publish
+        ─► Sarvam 105B tutor plan (per chapter) ─► Sarvam 105B practice
+learner plays a line ─► Sarvam Translate ─► Bulbul ─► stored and reused
+"Hey Coach" ─► Saaras ─► Sarvam 105B guard ─► EmbeddingGemma reuse ─► 105B answer + review
+           ─► Sarvam Translate ─► Bulbul ─► blackboard
+```
 
 ### Credits are spent only when a learner needs something
 
