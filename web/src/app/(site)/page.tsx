@@ -7,7 +7,7 @@ import { Nav } from "@/components/v2/nav";
 import { SiteFooter } from "@/components/v2/site-footer";
 import { AskBox, AskChips } from "@/components/courses/ask-box";
 import { CourseCard, catalogueMeta } from "@/components/courses/course-card";
-import { HowItWorks, LandingFx } from "@/components/courses/landing";
+import { DubbedDemo, HowItWorks, LandingFx } from "@/components/courses/landing";
 import { getCatalogue, getLive } from "@/lib/courses/api";
 import { graph, organization, website } from "@/lib/seo";
 import { LANGUAGES, type Lang } from "@/lib/lang";
@@ -140,6 +140,9 @@ export default async function Home() {
 
           {/* ── How it works ── */}
           <HowItWorks />
+
+          {/* ── See it in your language (Sarvam Dubbing) ── */}
+          <DubbedDemo />
 
           {/* ── A real lesson ── */}
           <section aria-labelledby="lesson-title" className="px-2 py-6 sm:px-4">

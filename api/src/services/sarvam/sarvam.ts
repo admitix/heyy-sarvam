@@ -10,6 +10,7 @@
  *   - Sarvam Prism (Decisions API, POST /v2/systemone): calibrated yes/no decisions (same course? answer or decline?).
  *   - Dictate (POST /v2/dictate): a spoken practice answer as clean text.
  *   - Document AI Parse (POST /doc-ai/v1/job/parse): a syllabus or notes as text, to start a course from.
+ *   - Dubbing (Content Studio, /dubbing/jobs): a product video in other languages; in dubbing.ts, on send() here.
  *
  * Every call names the feature it is for and goes through the rupee ledger (budget.ts): it is refused before it is
  * sent when the day's cap or the feature's share is used up, and its cost is recorded after it succeeds.
@@ -89,7 +90,11 @@ async function post(path: string, body: unknown, o: PostOpts): Promise<any> {
 /** A GET that costs nothing (job status and results). */
 const getJson = (path: string, o: Pick<PostOpts, 'signal' | 'attemptMs' | 'attempts' | 'what'>) => send('GET', path, undefined, o);
 
-async function send(method: 'GET' | 'POST', path: string, body: unknown, o: Pick<PostOpts, 'signal' | 'attemptMs' | 'attempts' | 'what'>): Promise<any> {
+/**
+ * One request to api.sarvam.ai with the key, retries and timeouts above, and no ledger (callers that are billed go
+ * through post, or ask the ledger themselves, as dubbing.ts does).
+ */
+export async function send(method: 'GET' | 'POST', path: string, body: unknown, o: Pick<PostOpts, 'signal' | 'attemptMs' | 'attempts' | 'what'>): Promise<any> {
     sarvamRequests++;
     log.debug('sarvam request', { method, path, what: o.what });
     const attempts = Math.max(1, Math.min(6, o.attempts ?? 3));
@@ -791,7 +796,18 @@ export function topOf(a: PrismAnswer): { option: string; p: number } {
 export const DICTATE_CLIP_SECONDS = 30;
 
 /**
+ * The code Dictate (and Dubbing) take for one of our languages: Odia is `or-IN` there, `od-IN` everywhere else
+ * (an `od-IN` request returns 400). Anything that is not one of our languages is 'auto' (detect).
+ */
+export const dictateLanguage = (code?: string): string => (code === 'od-IN' ? 'or-IN' : code && isLanguage(code) ? code : 'auto');
+/** One of our language codes from a code Dictate returns (`or-IN` is our `od-IN`); null when it is none of them. */
+export const fromDictateLanguage = (code: unknown): string | null =>
+    typeof code !== 'string' ? null : code === 'or-IN' ? 'od-IN' : code;
+
+/**
  * A short recording as finished text: punctuation, no fillers or false starts (POST /v2/dictate, the clip route).
+ * Mode 'codemix': the language in its own script and English words in Latin letters, the way learners mix them
+ * ("photosynthesis में पौधे"); the default 'transcribe' writes English terms in Devanagari ("फोटोसिंथेसिस").
  * `context` is a line about the situation, which helps Dictate spell the subject's terms. A degraded clip (the
  * finishing step failed) returns the raw transcript and is not billed.
  */
@@ -811,7 +827,8 @@ async function sarvamDictate(
     o: { mimeType: string; language?: string; context?: string; feature: Feature; signal?: AbortSignal },
 ): Promise<{ text: string; language: string | null; seconds: number; degraded: string | null }> {
     const form = audioForm(audio, o.mimeType, {
-        language_code: o.language && isLanguage(o.language) ? o.language : 'auto',
+        language_code: dictateLanguage(o.language),
+        mode: 'codemix',
         style: JSON.stringify({ preset: 'clean' }),
         ...(o.context ? { context: JSON.stringify({ text: o.context.slice(0, 2000) }) } : {}),
         ...(process.env.SARVAM_DICTATE_MODEL ? { model: process.env.SARVAM_DICTATE_MODEL } : {}),
@@ -827,7 +844,7 @@ async function sarvamDictate(
     });
     return {
         text: String(j?.text ?? j?.transcript ?? '').trim(),
-        language: typeof j?.language_code === 'string' ? j.language_code : null,
+        language: fromDictateLanguage(j?.language_code),
         seconds: Number(j?.usage?.audio_duration_s ?? 0),
         degraded: j?.degraded ? String(j.degraded) : null,
     };
@@ -841,7 +858,8 @@ const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /**
  * A PDF or page image as plain text in reading order (Document AI Parse: POST /doc-ai/v1/job/parse, then
  * GET .../status until it finishes, then GET .../results). The file goes to Sarvam only; nothing is kept here.
- * Billed per page; the estimate for `pages` is checked and recorded when the job is submitted.
+ * Billed per page: the estimate for `pages` is checked and recorded when the job is submitted, and pages beyond it
+ * (the job's usage.pages_total) are recorded when it finishes.
  */
 export async function parseDocument(
     file: Buffer,
@@ -874,16 +892,32 @@ async function sarvamParse(
     if (!JOB_ID.test(id)) throw new SarvamError('Document AI returned no job id');
     const until = Date.now() + (o.waitMs ?? 120_000);
     let status = String(job?.status ?? 'pending');
+    let st: any = null;
     while (!DOC_DONE.has(status)) {
         if (Date.now() > until) throw new SarvamError('Document AI took too long');
         await new Promise((r) => setTimeout(r, 2000));
         if (o.signal?.aborted) throw new SarvamError('aborted');
-        status = String((await getJson(`/doc-ai/v1/job/${id}/status`, { signal: o.signal, attemptMs: 20_000, what: 'Document AI status' }))?.status ?? '');
+        st = await getJson(`/doc-ai/v1/job/${id}/status`, { signal: o.signal, attemptMs: 20_000, what: 'Document AI status' });
+        status = String(st?.status ?? '');
     }
-    if (status === 'failed' || status === 'rejected') throw new SarvamError(`Document AI job ${status}`);
+    const billed = Number(st?.usage?.pages_total ?? 0);
+    if (billed > o.pages) await ledger.record(o.feature, parseInr(billed - o.pages)).catch(() => undefined);
+    if (status === 'failed' || status === 'rejected') {
+        const why = st?.error?.code ?? st?.documents?.[0]?.error?.code;
+        throw new SarvamError(`Document AI job ${status}${why ? ` (${String(why).slice(0, 40)})` : ''}`);
+    }
     const res = await getJson(`/doc-ai/v1/job/${id}/results`, { signal: o.signal, attemptMs: 30_000, what: 'Document AI results' });
+    return parseResultText(res);
+}
+
+/**
+ * The text of a Parse job's results (GET /doc-ai/v1/job/{id}/results, type 'digitise'): every document's pages by
+ * page_num, each page's blocks by reading_order, one block per line, pages separated by a blank line. Tags left in
+ * a block's text are dropped.
+ */
+export function parseResultText(res: any): { text: string; pages: number } {
     const pages: any[] = (res?.documents ?? []).flatMap((d: any) => d?.pages ?? []);
-    const text = pages
+    const text = [...pages]
         .sort((a, b) => Number(a?.page_num ?? 0) - Number(b?.page_num ?? 0))
         .map((pg) =>
             [...(pg?.blocks ?? [])]

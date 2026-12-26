@@ -9,7 +9,7 @@ and answers your doubts by voice, in 11 Indian languages. Built on Sarvam AI.
 
 [**Live site → heyy.coach**](https://heyy.coach) · Sarvam Year-End Hackathon 2026 · Track: _Resolution 04, Learn a New Skill_
 
-<img src="docs/images/home.jpg" alt="heyy.coach home page: type any subject and get a course" width="900">
+<img src="https://heyy.coach/course-media/docs/home.jpg" alt="heyy.coach home page: type any subject and get a course" width="900">
 
 </div>
 
@@ -39,8 +39,8 @@ the language they spoke.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/course.jpg" alt="A course page, week by week"></td>
-    <td width="50%"><img src="docs/images/lesson.jpg" alt="A lesson in Kannada with the voice tutor"></td>
+    <td width="50%"><img src="https://heyy.coach/course-media/docs/course.jpg" alt="A course page, week by week"></td>
+    <td width="50%"><img src="https://heyy.coach/course-media/docs/lesson.jpg" alt="A lesson in Kannada with the voice tutor"></td>
   </tr>
   <tr>
     <td align="center"><sub>A course, week by week</sub></td>
@@ -49,7 +49,7 @@ the language they spoke.
 </table>
 
 <p align="center">
-  <img src="docs/images/main-screen-sketch.jpg" alt="Sketch of the main screen: the lesson, the tutor's board and the Hey Coach blackboard" width="820"><br>
+  <img src="https://heyy.coach/course-media/docs/main-screen-sketch.jpg" alt="Sketch of the main screen: the lesson, the tutor's board and the Hey Coach blackboard" width="820"><br>
   <sub>The main screen: lesson, tutor and Hey Coach blackboard</sub>
 </p>
 
@@ -110,17 +110,18 @@ sequenceDiagram
 
 Every Sarvam call is in this repository.
 
-| Sarvam product                      | Used for                                                                                                             | Code                                                                                                                                                                              |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Sarvam 105B**                     | Course planning, lesson writing and review, tutor plans, practice and grading, Hey Coach answers, lesson translation | [`llmJson`](api/src/services/sarvam/sarvam.ts#L249), [`writeLesson`](api/src/modules/courses/course-ai.ts#L376), [`writeTutorPlan`](api/src/modules/courses/course-tutor.ts#L408) |
-| **Sarvam Prism**                    | Yes/no decisions: "same subject as an existing course?", "is this question about the lesson?"                        | [`decide`](api/src/services/sarvam/sarvam.ts#L496)                                                                                                                                |
-| **Saaras v4**                       | Hears spoken questions and detects the language                                                                      | [`transcribe`](api/src/services/sarvam/sarvam.ts#L378)                                                                                                                            |
-| **Dictate**                         | Spoken answers in practice                                                                                           | [`dictateClip`](api/src/services/sarvam/sarvam.ts#L530)                                                                                                                           |
-| **Bulbul**                          | The tutor's and Hey Coach's voice in each language                                                                   | [`speak`](api/src/services/sarvam/sarvam.ts#L334)                                                                                                                                 |
-| **Sarvam Translate**                | Tutor lines and Hey Coach answers in the learner's language                                                          | [`translate`](api/src/services/sarvam/sarvam.ts#L456)                                                                                                                             |
-| **Document AI**                     | Reads an uploaded syllabus or notes                                                                                  | [`parseDocument`](api/src/services/sarvam/sarvam.ts#L567)                                                                                                                         |
-| **Token Factory: Gemma 4**          | An independent safety check on every request and lesson                                                              | [`gemmaSafety`](api/src/modules/courses/course-safety.ts#L29)                                                                                                                     |
-| **Token Factory: EmbeddingGemma 2** | Matches requests to existing courses and questions to earlier answers                                                | [`embedText`](api/src/services/sarvam/sarvam.ts#L278)                                                                                                                             |
+| Sarvam product                      | Used for                                                                                                                 | Code                                                                                                                                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Sarvam 105B**                     | Course planning, lesson writing and review, tutor plans, practice and grading, Hey Coach answers, lesson translation     | [`llmJson`](api/src/services/sarvam/sarvam.ts#L282), [`writeLesson`](api/src/modules/courses/course-ai.ts#L376), [`writeTutorPlan`](api/src/modules/courses/course-tutor.ts#L408) |
+| **Sarvam Prism**                    | Calibrated yes/no decisions (Decisions API): "same subject as an existing course?", "is this question about the lesson?" | [`decide`](api/src/services/sarvam/sarvam.ts#L760)                                                                                                                                |
+| **Saaras v4**                       | Hears spoken questions and detects the language                                                                          | [`transcribe`](api/src/services/sarvam/sarvam.ts#L453)                                                                                                                            |
+| **Dictate**                         | Spoken answers in practice, as clean code-mixed text: the language in its own script, English terms in Latin letters     | [`dictateClip`](api/src/services/sarvam/sarvam.ts#L814)                                                                                                                           |
+| **Bulbul**                          | The tutor's and Hey Coach's voice in each language                                                                       | [`speak`](api/src/services/sarvam/sarvam.ts#L398)                                                                                                                                 |
+| **Sarvam Translate**                | Tutor lines and Hey Coach answers in the learner's language                                                              | [`translate`](api/src/services/sarvam/sarvam.ts#L569)                                                                                                                             |
+| **Document AI**                     | Reads an uploaded syllabus or notes (Parse: text in reading order, billed per page)                                      | [`parseDocument`](api/src/services/sarvam/sarvam.ts#L864)                                                                                                                         |
+| **Content Studio: Dubbing**         | The home page's product video, dubbed from English into Hindi, Marathi and Tamil in the tutor's voice                    | [`dub`](api/src/services/sarvam/dubbing.ts#L149)                                                                                                                                  |
+| **Token Factory: Gemma 4**          | An independent safety check on every request and lesson                                                                  | [`gemmaSafety`](api/src/modules/courses/course-safety.ts#L29)                                                                                                                     |
+| **Token Factory: EmbeddingGemma 2** | Matches requests to existing courses and questions to earlier answers                                                    | [`embedText`](api/src/services/sarvam/sarvam.ts#L311)                                                                                                                             |
 
 ## Tech stack
 
@@ -175,7 +176,6 @@ heyy-sarvam/
 │       ├── app/              pages
 │       ├── components/       lesson, tutor, Hey Coach, practice
 │       └── lib/              API client, wake word, languages
-└── docs/images/              screenshots
 ```
 
 `api/src/core` is a private module with the production prompts, accounts and billing. The

@@ -342,3 +342,76 @@ describe('spoken lines', () => {
         expect(none).not.toHaveBeenCalled();
     });
 });
+
+import { dictateLanguage, fromDictateLanguage, parseResultText } from './sarvam';
+describe('Dictate language codes', () => {
+    it('sends Odia as or-IN (od-IN returns 400) and anything unknown as auto', () => {
+        expect(dictateLanguage('od-IN')).toBe('or-IN');
+        expect(dictateLanguage('mr-IN')).toBe('mr-IN');
+        expect(dictateLanguage(undefined)).toBe('auto');
+        expect(dictateLanguage('xx-IN')).toBe('auto');
+    });
+    it('reads or-IN back as od-IN', () => {
+        expect(fromDictateLanguage('or-IN')).toBe('od-IN');
+        expect(fromDictateLanguage('hi-IN')).toBe('hi-IN');
+        expect(fromDictateLanguage(null)).toBeNull();
+    });
+});
+describe('parseResultText (Document AI Parse results)', () => {
+    it('orders pages by page_num and blocks by reading_order (shape of a real digitise result)', () => {
+        const res = {
+            job_id: 'j',
+            type: 'digitise',
+            status: 'completed',
+            documents: [
+                {
+                    filename: 'syl.pdf',
+                    pages: [
+                        { page_num: 2, blocks: [{ block_id: 'p2-b1', text: 'Unit 2', layout_tag: 'section-title', reading_order: 1 }] },
+                        {
+                            page_num: 1,
+                            blocks: [
+                                { block_id: 'p1-b2', text: '1. Reflection of  light', layout_tag: 'paragraph', reading_order: 2 },
+                                { block_id: 'p1-b1', text: 'Class 10 <b>Science</b>', layout_tag: 'headline', reading_order: 1 },
+                                { block_id: 'p1-b3', text: '  ', layout_tag: 'paragraph', reading_order: 3 },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+        expect(parseResultText(res)).toEqual({ text: 'Class 10 Science\n1. Reflection of light\n\nUnit 2', pages: 2 });
+    });
+    it('returns empty text for results without documents', () => {
+        expect(parseResultText({})).toEqual({ text: '', pages: 0 });
+    });
+});
+
+import { dubInr, dubJobBody, readExports } from './dubbing';
+describe('Sarvam Dubbing', () => {
+    it('prices ₹40 a minute per target language, whole seconds, plus GST', () => {
+        expect(dubInr(15, 3)).toBeCloseTo(0.25 * 40 * 3 * 1.18, 6);
+        expect(dubInr(14.2, 1)).toBeCloseTo((15 / 60) * 40 * 1.18, 6);
+    });
+    it('asks for a preset voice by default, sends Odia as or-IN and keeps editor_flow off', () => {
+        const b = dubJobBody({ source: 'en-IN', targets: ['hi-IN', 'od-IN'], seconds: 15, jobName: 'demo' });
+        expect(b).toMatchObject({ src_lang: 'en-IN', target_langs: ['hi-IN', 'or-IN'], voice_cloning: false, voice_id: 'ritu', register: 'modern-colloquial', editor_flow: false });
+        expect(dubJobBody({ source: 'en-IN', targets: ['ta-IN'], seconds: 15, jobName: 'x', voice: null })).toMatchObject({ voice_cloning: true });
+        expect(dubJobBody({ source: 'en-IN', targets: ['ta-IN'], seconds: 15, jobName: 'x', voice: null })).not.toHaveProperty('voice_id');
+    });
+    it('reads export-status entries; download_url is absent until an export completes', () => {
+        const r = readExports({
+            data: {
+                exports: [
+                    { target_language: 'hi-IN', export_type: 'video', status: 'completed', is_stale: false, download_url: 'https://x/hi.mp4' },
+                    { target_language: 'or-IN', export_type: 'srt', status: 'in_progress', is_stale: false },
+                ],
+            },
+        });
+        expect(r).toEqual([
+            { language: 'hi-IN', type: 'video', status: 'completed', url: 'https://x/hi.mp4', stale: false },
+            { language: 'od-IN', type: 'srt', status: 'in_progress', url: null, stale: false },
+        ]);
+        expect(readExports({ data: { exports: null } })).toEqual([]);
+    });
+});

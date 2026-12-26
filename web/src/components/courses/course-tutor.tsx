@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { Sparkles } from "lucide-react";
 import { LessonTutor } from "@/components/v2/learn/tutor/tutor";
 import { HeyCoach } from "@/components/v2/learn/clarify/hey-coach";
+import { ExplainBack } from "@/components/v2/learn/explain-back";
 import type { TutorPlan } from "@/lib/v2/learn/tutor-plan";
 
 /** Hey Coach shows on every lesson with a tutor plan. NEXT_PUBLIC_CLARIFY=off hides it everywhere. */
@@ -26,6 +27,8 @@ export function CourseTutor({ plan, lessonKey, lang }: { plan: TutorPlan; lesson
           lang={lang}
         />
       )}
+      {/* "Explain it back": a voice call with a Sarvam Voice Agent; hidden unless the API says it is on for this learner. */}
+      {clarifyOn(lessonKey) && <ExplainBack lessonKey={lessonKey} lang={lang} />}
     </>
   );
 }

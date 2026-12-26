@@ -385,3 +385,92 @@ function FinishVisual() {
     </Frame>
   );
 }
+
+/* ── See it in your language: the product video, dubbed by Sarvam ── */
+
+const DEMO = "/course-media/demo";
+const DUBS = [
+  { code: "en", lang: "en-IN", label: "English", src: `${DEMO}/heyy-demo-en.mp4` },
+  { code: "hi", lang: "hi-IN", label: "हिन्दी", src: `${DEMO}/heyy-demo-hi.mp4` },
+  { code: "mr", lang: "mr-IN", label: "मराठी", src: `${DEMO}/heyy-demo-mr.mp4` },
+  { code: "ta", lang: "ta-IN", label: "தமிழ்", src: `${DEMO}/heyy-demo-ta.mp4` },
+] as const;
+
+/**
+ * A 15-second product video with one tab per language. English is the tutor's own voice (Bulbul); the other three
+ * are the same file dubbed by Sarvam Dubbing (api/src/core/ops/dub-demo.ts). A tab swaps the video's source and keeps
+ * playing when the previous one was playing. Nothing loads until the learner presses play (preload="none").
+ */
+export function DubbedDemo() {
+  const video = useRef<HTMLVideoElement>(null);
+  const [active, setActive] = useState(0);
+  const n = DUBS.length;
+
+  const go = (i: number) => {
+    const v = video.current;
+    const playing = v ? !v.paused && !v.ended : false;
+    setActive(i);
+    if (!v) return;
+    v.src = DUBS[i].src;
+    if (playing) void v.play().catch(() => undefined);
+  };
+
+  return (
+    <section aria-labelledby="dub-title" className="bg-[var(--lv2-paper)] px-4 pb-20 sm:px-6">
+      <div className="mx-auto grid w-full max-w-6xl items-center gap-8 rounded-[28px] border border-[var(--lv2-line)] bg-[var(--lv2-card)] p-5 sm:p-8 lg:grid-cols-[minmax(0,4fr)_minmax(0,7fr)] lg:gap-10">
+        <div data-reveal>
+          <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-ember)]">See it in your language</p>
+          <h2 id="dub-title" className="heyy-display mt-3 text-[clamp(2.1rem,4vw,3.4rem)] text-[var(--lv2-ink)]">
+            Same lesson. <span className="heyy-hl">Your language.</span>
+          </h2>
+          <p className="mt-4 max-w-md text-[16px] leading-relaxed text-[var(--lv2-ink-2)]">
+            One video, four voices. Pick a language and press play. The tutor sounds the same in all of them.
+          </p>
+          <p className="mt-4 text-[14px] italic text-[var(--lv2-muted)]">We did not hire four narrators. We asked nicely.</p>
+          <div role="tablist" aria-label="Video language" className="heyy-tabs mt-6 flex overflow-x-auto rounded-2xl border border-[var(--lv2-line)] bg-[var(--lv2-paper)] p-1">
+            {DUBS.map((d, i) => (
+              <button
+                key={d.code}
+                type="button"
+                role="tab"
+                id={`dub-tab-${d.code}`}
+                lang={d.lang}
+                aria-selected={active === i}
+                aria-controls="dub-panel"
+                tabIndex={active === i ? 0 : -1}
+                onClick={() => go(i)}
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+                  const next = (i + (e.key === "ArrowRight" ? 1 : n - 1)) % n;
+                  go(next);
+                  document.getElementById(`dub-tab-${DUBS[next].code}`)?.focus();
+                }}
+                className={cn(
+                  "min-h-11 flex-1 shrink-0 whitespace-nowrap rounded-xl px-3 text-[14px] font-semibold transition-colors",
+                  active === i ? "bg-[var(--lv2-ink)] text-[var(--lv2-paper)]" : "text-[var(--lv2-ink-2)] hover:bg-[var(--lv2-paper-2)]",
+                )}
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <figure id="dub-panel" role="tabpanel" aria-labelledby={`dub-tab-${DUBS[active].code}`} className="m-0">
+          <video
+            ref={video}
+            controls
+            playsInline
+            preload="none"
+            poster={`${DEMO}/heyy-demo-poster.jpg`}
+            src={DUBS[0].src}
+            className="aspect-[1920/1162] w-full rounded-[20px] border border-[var(--lv2-line)] bg-[#0a0a08] object-cover"
+          />
+          <figcaption className="lv2-mono mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--lv2-muted)]">
+            <span>Dubbed by Sarvam Content Studio</span>
+            <span lang={DUBS[active].lang}>{DUBS[active].label} · 0:15</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+  );
+}

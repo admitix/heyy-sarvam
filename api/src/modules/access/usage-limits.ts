@@ -9,7 +9,7 @@ import { DataSource } from 'typeorm';
  *
  * Each limit can be changed with USAGE_<KIND>_PER_HOUR, USAGE_<KIND>_PER_DAY and USAGE_<KIND>_SITE_PER_DAY.
  */
-export const LIMIT_KINDS = ['course_ask', 'course_new', 'coach_ask', 'translation', 'clip', 'grade', 'dictate', 'document'] as const;
+export const LIMIT_KINDS = ['course_ask', 'course_new', 'coach_ask', 'translation', 'clip', 'grade', 'dictate', 'document', 'voice_call'] as const;
 export type LimitKind = (typeof LIMIT_KINDS)[number];
 export type Limit = { perHour?: number; perDay?: number; sitePerDay?: number };
 export type UsageCounts = { hour: number; day: number; siteDay: number };
@@ -31,6 +31,8 @@ export const DEFAULT_LIMITS: Record<LimitKind, Limit> = {
     dictate: { perDay: 3 },
     /** Courses started from an uploaded document (Document AI). */
     document: { perDay: 1, sitePerDay: 3 },
+    /** "Explain it back" voice calls (Sarvam Voice Agents, up to 3 minutes each). */
+    voice_call: { perDay: 2, sitePerDay: 40 },
 };
 
 export const LIMIT_MESSAGES: Record<LimitKind, string> = {
@@ -42,6 +44,7 @@ export const LIMIT_MESSAGES: Record<LimitKind, string> = {
     grade: 'That is a lot of reviews for one day. Try again tomorrow.',
     dictate: 'You have used today\u2019s spoken answers. You can still type your answer.',
     document: 'Starting a course from a document is limited today. Try again tomorrow, or type the topic instead.',
+    voice_call: 'You have had today\u2019s two Explain it back calls. Try again tomorrow.',
 };
 
 const num = (raw: string | undefined) => {
