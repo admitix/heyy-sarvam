@@ -84,6 +84,7 @@ export class CoachClarifyController {
                 chapterId: dto.chapterId,
                 text: dto.text,
                 lang: dto.lang,
+                script: dto.script,
                 audio: file ? { buffer: file.buffer, mimetype: file.mimetype.split(';')[0] } : undefined,
             });
         } catch (err) {

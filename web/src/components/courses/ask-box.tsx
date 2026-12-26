@@ -56,7 +56,7 @@ export function AskBox({ size = "lg", autoFocus = false, id = "ask" }: { size?: 
   async function submit(raw: string) {
     const value = raw.replace(/\s+/g, " ").trim();
     if (value.length < 3) {
-      setNote({ tone: "warn", text: "Tell us a little more: a subject, a skill or a goal." });
+      setNote({ tone: "warn", text: "Type a bit more. A subject, a skill or a goal works." });
       return;
     }
     // Asking for a course needs a (free) account: sign up first, then come back with the topic filled in.
@@ -85,7 +85,7 @@ export function AskBox({ size = "lg", autoFocus = false, id = "ask" }: { size?: 
   async function upload(f: File | undefined) {
     if (!f) return;
     if (!DOC_TYPES.includes(f.type)) return setNote({ tone: "warn", text: "Upload a PDF, PNG or JPEG file." });
-    if (f.size > DOC_MAX_BYTES) return setNote({ tone: "warn", text: "That file is over 5 MB. Upload up to 3 pages." });
+    if (f.size > DOC_MAX_BYTES) return setNote({ tone: "warn", text: "That file is over 5 MB. Upload 3 pages or fewer." });
     if (!(await coachMe())) {
       router.push(`/signup?redirect=${encodeURIComponent(`/#${id}`)}`);
       return;
@@ -114,7 +114,7 @@ export function AskBox({ size = "lg", autoFocus = false, id = "ask" }: { size?: 
     const j = await res.json().catch(() => null);
     // 429 (a per-account limit) and 503 (paused for today) carry a message for the learner.
     if (res.status === 429 || res.status === 503 || res.status === 400 || res.status === 413) {
-      setNote({ tone: "warn", text: j?.message || "Slow down a little. Try again in a minute." });
+      setNote({ tone: "warn", text: j?.message || "That is a lot of asking. Try again in a minute." });
       return;
     }
     const r = (j?.data ?? null) as RequestResult | null;
@@ -124,7 +124,7 @@ export function AskBox({ size = "lg", autoFocus = false, id = "ask" }: { size?: 
       return;
     }
     if (r.status === "busy") {
-      setNote({ tone: "info", text: `You already have courses waiting behind “${r.title}”. Ask again once one of them starts.`, href: `/c/${r.slug}` });
+      setNote({ tone: "info", text: `You already have courses waiting behind “${r.title}”. Ask again when one of them starts.`, href: `/c/${r.slug}` });
       return;
     }
     setNote({ tone: "warn", text: r.message });
@@ -228,9 +228,9 @@ export function AskBox({ size = "lg", autoFocus = false, id = "ask" }: { size?: 
         <p className="text-[14px] text-[var(--lv2-ink-2)]">
           <input ref={file} type="file" accept={DOC_TYPES.join(",")} className="sr-only" id={`${id}-file`} onChange={(e) => void upload(e.target.files?.[0])} disabled={busy} />
           <label htmlFor={`${id}-file`} className={cn("inline-flex cursor-pointer items-center gap-1.5 font-semibold underline underline-offset-2", busy && "pointer-events-none opacity-60")}>
-            <FileUp aria-hidden size={15} /> Start a course from your syllabus or notes
+            <FileUp aria-hidden size={15} /> Or upload your syllabus
           </label>{" "}
-          <span className="text-[var(--lv2-muted)]">PDF or photo, up to 3 pages. Sarvam Document AI reads it; we don&rsquo;t store it.</span>
+          <span className="text-[var(--lv2-muted)]">PDF or photo, up to 3 pages. We read it and do not keep it.</span>
         </p>
       )}
     </div>

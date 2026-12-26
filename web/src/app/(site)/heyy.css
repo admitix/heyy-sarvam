@@ -456,3 +456,172 @@
 html:not([data-lv2-theme="dark"]) .lv2 .text-\[var\(--lv2-ember\)\] {
   color: #b02e08;
 }
+/* ── Home page (2026 redesign) ── */
+
+/* Display type: Anton, condensed and loud. One highlighted phrase per headline (.heyy-hl). */
+.lv2 .heyy-display {
+  font-family: var(--lv2-font-display), Impact, "Arial Narrow", sans-serif;
+  font-weight: 400;
+  line-height: 0.95;
+  letter-spacing: -0.005em;
+  text-wrap: balance;
+}
+
+.lv2 .heyy-headline {
+  font-size: clamp(2.5rem, 10.4vw, 5.4rem);
+  line-height: 0.92;
+}
+
+@media (min-width: 1024px) {
+  .lv2 .heyy-headline {
+    font-size: clamp(3.6rem, 6.1vw, 6.4rem);
+  }
+}
+
+.lv2 .heyy-hl {
+  display: inline-block;
+  padding: 0.02em 0.14em 0.06em;
+  margin-top: 0.06em;
+  border-radius: 0.14em;
+  background: var(--lv2-ember);
+  color: #fffcf2;
+  rotate: -1.5deg;
+  white-space: nowrap;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* The hero and the final call to action sit on a warm paper card. It keeps the light palette in both themes, so the
+   3D objects (rendered on this exact colour) blend in. */
+.lv2 .heyy-hero {
+  --lv2-paper: #f3f0e4;
+  --lv2-paper-2: #e8e3d2;
+  --lv2-card: #fffcf2;
+  --lv2-ink: #0a0a08;
+  --lv2-ink-2: #2a2924;
+  --lv2-muted: #66645b;
+  --lv2-line: #d6cfbb;
+  --lv2-paper-rgb: 243 240 228;
+  --lv2-shadow-rgb: 10 10 8;
+  background: #f1eae0;
+  color: var(--lv2-ink);
+}
+
+/* The objects are rendered on the card's colour; a soft edge mask hides any seam with the dotted background. */
+.lv2 .heyy-objects {
+  mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent), linear-gradient(transparent, #000 5%, #000 95%, transparent);
+  mask-composite: intersect;
+}
+
+.lv2 .heyy-objects-wide {
+  mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
+}
+
+.lv2 .heyy-dots-bg {
+  pointer-events: none;
+  background-image: radial-gradient(rgb(10 10 8 / 0.13) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse at 50% 40%, #000 20%, transparent 75%);
+}
+
+.lv2 .heyy-grid-dark {
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.05) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse at 70% 50%, #000 15%, transparent 70%);
+}
+
+/* The tutor's pen: an ember underline swept under the words it explains. */
+.lv2 .heyy-pen {
+  background: linear-gradient(transparent 62%, rgb(255 68 16 / 0.35) 62%);
+  border-bottom: 2px solid #ff4410;
+  padding: 0 1px;
+}
+
+/* Floating feature chips around the sample lesson. */
+.lv2 .heyy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ff6a2f, #ff4410);
+  padding: 6px 14px 6px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  box-shadow: 0 0 0 3px rgb(255 68 16 / 0.25), 0 14px 30px -12px rgb(255 68 16 / 0.8);
+}
+
+.lv2 .heyy-chip-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: #0a0a08;
+  color: #fff;
+}
+
+.lv2 .heyy-chip-soon {
+  background: #fffcf2;
+  color: #0a0a08;
+  box-shadow: 0 0 0 3px rgb(214 255 46 / 0.5), 0 14px 30px -12px rgb(0 0 0 / 0.6);
+}
+
+.lv2 .heyy-chip-soon .heyy-chip-icon {
+  background: #d6ff2e;
+  color: #0a0a08;
+}
+
+/* How it works: every panel is stacked in one grid cell (no height jump between tabs); only the active one shows. */
+.lv2 .heyy-panel {
+  transition: opacity 0.35s ease, translate 0.35s ease, visibility 0.35s;
+}
+
+.lv2 .heyy-panel.is-off {
+  opacity: 0;
+  visibility: hidden;
+  translate: 0 12px;
+}
+
+.lv2 .heyy-tabs {
+  scrollbar-width: none;
+}
+
+.lv2 .heyy-marquee-slow {
+  gap: 1rem;
+  padding-right: 1rem;
+  animation-duration: 70s;
+}
+
+.lv2 .heyy-chalk p {
+  font-family: var(--font-instrument-serif), Georgia, serif;
+  font-style: italic;
+  letter-spacing: 0.01em;
+}
+
+/* Before the headline animation starts, its parts wait hidden (only when scripts run and motion is allowed). If the
+   script never runs, they appear after 2.5 s anyway. */
+@keyframes heyy-unhide {
+  to {
+    visibility: visible;
+  }
+}
+
+@media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+
+  .lv2 [data-headline],
+  .lv2 [data-hero-after] {
+    visibility: hidden;
+    animation: heyy-unhide 0s 2.5s forwards;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv2 .heyy-panel {
+    transition: none;
+  }
+}

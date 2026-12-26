@@ -2,6 +2,7 @@ import { HttpException, HttpStatus, Injectable, OnModuleInit } from '@nestjs/com
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
+import { primaryProvider } from '../ai/router';
 
 /**
  * One rupee ledger for every Sarvam call (sarvam.ts asks it before a call and tells it the cost after).
@@ -12,6 +13,11 @@ import { createContextLogger } from 'src/logger/winston.logger';
  *    SARVAM_DAILY_CAP_INR (default ₹60), or when the feature has used its share (SARVAM_SHARE_<FEATURE>_INR).
  *    Calls priced by length (speech, translation) are refused when their estimated cost would cross the line.
  *  - One warning per day at 50% and at 80% of the cap: "sarvam spend 50% of daily cap" / "... 80% ...".
+ *
+ * Every row names its provider ('sarvam', or the fallback provider's name, e.g. 'google'). The Sarvam cap and shares
+ * count Sarvam rows only. Any other provider has one daily cap of its own, <PROVIDER>_DAILY_CAP_INR (for Google
+ * GOOGLE_DAILY_CAP_INR, default ₹400), and its own pause switch <PROVIDER>_PAUSED=true; feature shares do not apply.
+ * Calls that do not name a provider are checked against the provider that answers first under AI_ROUTE.
  *
  * Today's totals are cached for a few seconds (SARVAM_BUDGET_CACHE_MS, default 5000) so a burst of calls does not
  * read the table every time; this process's own spend is added to the cache at once.
@@ -83,6 +89,9 @@ export class BudgetError extends HttpException {
 }
 
 export type BudgetConfig = { paused: boolean; capInr: number; shares: Record<Feature, number> };
+export const SARVAM = 'sarvam';
+/** Default daily cap (₹) of a provider other than Sarvam. */
+export const DEFAULT_OTHER_CAP_INR = 400;
 
 const positive = (raw: string | undefined, fallback: number) => {
     const n = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
@@ -93,6 +102,16 @@ export function readBudgetConfig(env: NodeJS.ProcessEnv = process.env): BudgetCo
     const shares = {} as Record<Feature, number>;
     for (const f of FEATURES) shares[f] = positive(env[`SARVAM_SHARE_${f.toUpperCase()}_INR`], DEFAULT_SHARES[f]);
     return { paused: env.SARVAM_PAUSED === 'true', capInr: positive(env.SARVAM_DAILY_CAP_INR, DEFAULT_CAP_INR), shares };
+}
+
+/** The budget of `provider`: Sarvam's (cap and shares), or another provider's single daily cap. */
+export function budgetFor(provider: string, env: NodeJS.ProcessEnv = process.env): BudgetConfig {
+    if (provider === SARVAM) return readBudgetConfig(env);
+    const p = provider.toUpperCase();
+    const capInr = positive(env[`${p}_DAILY_CAP_INR`], DEFAULT_OTHER_CAP_INR);
+    const shares = {} as Record<Feature, number>;
+    for (const f of FEATURES) shares[f] = capInr;
+    return { paused: env[`${p}_PAUSED`] === 'true', capInr, shares };
 }
 
 export type Totals = { total: number; byFeature: Partial<Record<Feature, number>> };
@@ -115,8 +134,8 @@ export function crossed(capInr: number, before: number, after: number): number[]
 
 /** Where the ledger keeps today's spend. */
 export interface LedgerStore {
-    today(): Promise<{ feature: string; inr: number }[]>;
-    add(feature: Feature, inr: number): Promise<void>;
+    today(): Promise<{ feature: string; inr: number; provider?: string }[]>;
+    add(feature: Feature, inr: number, provider?: string): Promise<void>;
     /** True the first time this level is claimed today (across processes). */
     claimAlert(level: number): Promise<boolean>;
 }
@@ -136,11 +155,15 @@ export class MemoryLedgerStore implements LedgerStore {
     }
     async today() {
         this.roll();
-        return [...this.rows].map(([feature, inr]) => ({ feature, inr }));
+        return [...this.rows].map(([k, inr]) => {
+            const [provider, feature] = k.split('/');
+            return { feature, inr, provider };
+        });
     }
-    async add(feature: Feature, inr: number) {
+    async add(feature: Feature, inr: number, provider = SARVAM) {
         this.roll();
-        this.rows.set(feature, (this.rows.get(feature) ?? 0) + inr);
+        const k = `${provider}/${feature}`;
+        this.rows.set(k, (this.rows.get(k) ?? 0) + inr);
     }
     async claimAlert(level: number) {
         this.roll();
@@ -155,18 +178,21 @@ export const istDay = (at = Date.now()) => new Date(at + 5.5 * 3600_000).toISOSt
 
 const IST_TODAY = `(now() AT TIME ZONE 'Asia/Kolkata')::date`;
 
-/** Postgres store: sarvam_spend (day, feature, inr, calls) and sarvam_spend_alerts (day, level). */
+/**
+ * Postgres store: sarvam_spend (day, feature, provider, inr, calls) and sarvam_spend_alerts (day, level). Alert levels
+ * of other providers are stored as 1000 + percent.
+ */
 export class PgLedgerStore implements LedgerStore {
     constructor(private readonly db: DataSource) {}
     async today() {
-        const rows = await this.db.query(`SELECT feature, inr::float AS inr FROM sarvam_spend WHERE day = ${IST_TODAY}`);
-        return rows.map((r: any) => ({ feature: String(r.feature), inr: Number(r.inr) }));
+        const rows = await this.db.query(`SELECT feature, provider, inr::float AS inr FROM sarvam_spend WHERE day = ${IST_TODAY}`);
+        return rows.map((r: any) => ({ feature: String(r.feature), inr: Number(r.inr), provider: String(r.provider) }));
     }
-    async add(feature: Feature, inr: number) {
+    async add(feature: Feature, inr: number, provider = SARVAM) {
         await this.db.query(
-            `INSERT INTO sarvam_spend (day, feature, inr, calls) VALUES (${IST_TODAY}, $1, $2, 1)
-             ON CONFLICT (day, feature) DO UPDATE SET inr = sarvam_spend.inr + EXCLUDED.inr, calls = sarvam_spend.calls + 1`,
-            [feature, inr],
+            `INSERT INTO sarvam_spend (day, feature, provider, inr, calls) VALUES (${IST_TODAY}, $1, $3, $2, 1)
+             ON CONFLICT (day, feature, provider) DO UPDATE SET inr = sarvam_spend.inr + EXCLUDED.inr, calls = sarvam_spend.calls + 1`,
+            [feature, inr, provider],
         );
     }
     async claimAlert(level: number) {
@@ -179,7 +205,7 @@ export class PgLedgerStore implements LedgerStore {
 }
 
 export class SarvamLedger {
-    private cache: { at: number; day: string; t: Totals } | null = null;
+    private cache: { at: number; day: string; t: Record<string, Totals> } | null = null;
 
     constructor(
         private store: LedgerStore = new MemoryLedgerStore(),
@@ -196,37 +222,45 @@ export class SarvamLedger {
         return positive(this.env().SARVAM_BUDGET_CACHE_MS, 5000);
     }
 
-    /** Today's spend (₹), at most a few seconds old. */
-    async totals(): Promise<Totals> {
+    /** Today's spend (₹) of one provider, at most a few seconds old. */
+    async totals(provider = SARVAM): Promise<Totals> {
         const day = istDay(this.now());
-        if (this.cache && this.cache.day === day && this.now() - this.cache.at < this.cacheMs) return this.cache.t;
+        const empty = (): Totals => ({ total: 0, byFeature: {} });
+        if (this.cache && this.cache.day === day && this.now() - this.cache.at < this.cacheMs) return (this.cache.t[provider] ??= empty());
         const rows = await this.store.today();
-        const t: Totals = { total: 0, byFeature: {} };
+        const all: Record<string, Totals> = {};
         for (const r of rows) {
             if (!(FEATURES as readonly string[]).includes(r.feature)) continue;
+            const t = (all[r.provider || SARVAM] ??= empty());
             t.byFeature[r.feature as Feature] = (t.byFeature[r.feature as Feature] ?? 0) + r.inr;
             t.total += r.inr;
         }
-        this.cache = { at: this.now(), day, t };
-        return t;
+        this.cache = { at: this.now(), day, t: all };
+        return (all[provider] ??= empty());
+    }
+
+    /** The provider a call that names none is checked against: the one answering first under AI_ROUTE. */
+    private providerOf(provider?: string) {
+        return provider || primaryProvider(this.env());
     }
 
     /** Throws BudgetError when a call of `feature` costing about `estimateInr` may not run now. */
-    async ensure(feature: Feature, estimateInr = 0): Promise<void> {
-        const cfg = readBudgetConfig(this.env());
+    async ensure(feature: Feature, estimateInr = 0, provider?: string): Promise<void> {
+        const p = this.providerOf(provider);
+        const cfg = budgetFor(p, this.env());
         // The pause switch needs no totals.
         if (cfg.paused) throw new BudgetError('paused', feature);
-        const reason = refusal(cfg, await this.totals(), feature, estimateInr);
+        const reason = refusal(cfg, await this.totals(p), feature, estimateInr);
         if (reason) {
-            log.warn('sarvam call refused', { feature, reason, estimateInr: round(estimateInr) });
+            log.warn(`${p} call refused`, { feature, reason, estimateInr: round(estimateInr) });
             throw new BudgetError(reason, feature);
         }
     }
 
     /** True when a call of `feature` may run now (no throw). */
-    async allows(feature: Feature, estimateInr = 0): Promise<boolean> {
+    async allows(feature: Feature, estimateInr = 0, provider?: string): Promise<boolean> {
         try {
-            await this.ensure(feature, estimateInr);
+            await this.ensure(feature, estimateInr, provider);
             return true;
         } catch (e) {
             if (e instanceof BudgetError) return false;
@@ -234,20 +268,24 @@ export class SarvamLedger {
         }
     }
 
-    /** Records the cost of a call that succeeded, and logs the 50% and 80% warnings once a day. */
-    async record(feature: Feature, inr: number): Promise<void> {
+    /**
+     * Records the cost of a call that succeeded under its provider (default 'sarvam'), and logs the 50% and 80%
+     * warnings once a day per provider.
+     */
+    async record(feature: Feature, inr: number, provider = SARVAM): Promise<void> {
         if (!(inr > 0)) return;
-        const cfg = readBudgetConfig(this.env());
-        const before = (await this.totals()).total;
-        await this.store.add(feature, inr);
+        const cfg = budgetFor(provider, this.env());
+        const t = await this.totals(provider);
+        const before = t.total;
+        await this.store.add(feature, inr, provider);
         if (this.cache) {
-            this.cache.t.total += inr;
-            this.cache.t.byFeature[feature] = (this.cache.t.byFeature[feature] ?? 0) + inr;
+            t.total += inr;
+            t.byFeature[feature] = (t.byFeature[feature] ?? 0) + inr;
         }
         for (const pct of crossed(cfg.capInr, before, before + inr)) {
-            if (!(await this.store.claimAlert(pct).catch(() => false))) continue;
+            if (!(await this.store.claimAlert(provider === SARVAM ? pct : 1000 + pct).catch(() => false))) continue;
             // A log-based alert matches these exact messages.
-            log.warn(`sarvam spend ${pct}% of daily cap`, { inr: round(before + inr), capInr: cfg.capInr });
+            log.warn(`${provider} spend ${pct}% of daily cap`, { inr: round(before + inr), capInr: cfg.capInr });
         }
     }
 }

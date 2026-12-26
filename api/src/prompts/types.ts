@@ -3,6 +3,7 @@ import type { CourseBrief, CoursePlan, LessonCtx, LessonSection } from '../modul
 import type { Drill, Lab, PracticeInput, Residency } from '../modules/courses/course-practice';
 import type { PageSection } from '../modules/courses/course-page';
 import type { ChapterOutline } from '../modules/courses/course-tutor';
+import type { Script } from '../services/ai/router';
 
 /** The two messages of one model call. */
 export type Prompt = { system: string; user: string };
@@ -36,8 +37,9 @@ export interface PromptPack {
         /**
          * One lesson section translated into `language` (English name), as JSON with the same shape as the input
          * ({ title, md, quiz: [{ q, a }], myths: [{ myth, reality }] }). Code fences arrive as placeholders to keep.
+         * Written code-mixed (language.codeMixed) in `script`.
          */
-        translateSection(language: string, section: string): Prompt;
+        translateSection(language: string, section: string, script: Script): Prompt;
         /** The week-by-week outline (COURSE_PLAN_SCHEMA). */
         planCourse(c: CourseBrief): Prompt;
         /** The lessons of week n, 1-based (WEEK_PLAN_SCHEMA). */
@@ -70,6 +72,17 @@ export interface PromptPack {
         gradeShort(d: Extract<Drill, { type: 'short' }>, answer: string): Prompt;
         /** Review of a lab or real-world task against its rubric. `answer` is already cut to size. */
         gradeTask(kind: 'lab' | 'residency', task: Lab | Residency, answer: string): Prompt;
+    };
+
+    language: {
+        /**
+         * The rule for all learner-facing text in a non-English language (English name, e.g. "Hindi"): everyday words
+         * and sentence glue in that language, every technical or uncommon word in English, short sentences, as people
+         * in India actually talk; written in `script` ('native' or 'latin', romanised).
+         */
+        codeMixed(language: string, script: Script): string;
+        /** System prompt for translating plain text from English into `language`, code-mixed, in `script`. */
+        translate(language: string, script: Script): string;
     };
 
     /** System prompt of the second safety check (course-safety.ts): answers {"safe", "category", "reason"}. */

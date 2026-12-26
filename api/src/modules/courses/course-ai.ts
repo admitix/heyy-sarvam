@@ -11,6 +11,7 @@ import {
     topOf,
 } from '../../services/sarvam/sarvam';
 import { BudgetError, type Feature } from '../../services/sarvam/budget';
+import type { Script, Tier } from '../../services/ai/router';
 import { createContextLogger } from 'src/logger/winston.logger';
 import { callUsd, type CallCost } from '../coach_clarify/pricing';
 import { prompts } from '../../prompts';
@@ -205,10 +206,12 @@ async function call<T>(
         maxTokens: number;
         signal?: AbortSignal;
         feature?: Feature;
+        tier: Tier;
     },
 ): Promise<AiCall<T>> {
     const opts = {
         feature: o.feature ?? ('courses' as Feature),
+        tier: o.tier,
         model,
         system: o.prompt.system,
         user: o.prompt.user,
@@ -242,6 +245,7 @@ export function intake(topic: string, signal?: AbortSignal) {
     return call<Intake>('intake', courseModels().intake, {
         prompt: prompts.course.intake(topic),
         schema: INTAKE_SCHEMA,
+        tier: 'lite',
         effort: 'low',
         maxTokens: 4000,
         signal,
@@ -288,6 +292,7 @@ function judgeLlm(req: { title: string; summary: string }, cand: { title: string
     return call<{ same: boolean }>('judge', courseModels().intake, {
         prompt: prompts.course.judge(req, cand),
         schema: JUDGE_SCHEMA,
+        tier: 'lite',
         effort: 'low',
         maxTokens: 2000,
         signal,
@@ -298,6 +303,7 @@ export function planCourse(c: CourseBrief, signal?: AbortSignal) {
     return call<CoursePlan>('plan-course', courseModels().planner, {
         prompt: prompts.course.planCourse(c),
         schema: COURSE_PLAN_SCHEMA,
+        tier: 'strong',
         effort: 'medium',
         maxTokens: 16000,
         signal,
@@ -308,6 +314,7 @@ export function planWeek(c: CourseBrief, outline: CoursePlan['weeks'], n: number
     return call<WeekPlan>('plan-week', courseModels().writer, {
         prompt: prompts.course.planWeek(c, outline, n),
         schema: WEEK_PLAN_SCHEMA,
+        tier: 'strong',
         effort: 'medium',
         maxTokens: 12000,
         signal,
@@ -378,6 +385,7 @@ export async function writeLesson(x: LessonCtx, signal?: AbortSignal): Promise<A
     const prompt = prompts.course.writeLesson(x);
     const r = await llmGenerate({
         feature: 'courses',
+        tier: 'fast',
         model,
         system: prompt.system,
         user: prompt.user,
@@ -394,6 +402,7 @@ export function reviewLesson(course: CourseBrief, title: string, sections: Lesso
     return call<Review>('review-lesson', courseModels().reviewer, {
         prompt: prompts.course.reviewLesson(course, title, sections),
         schema: REVIEW_SCHEMA,
+        tier: 'strong',
         effort: 'low',
         maxTokens: 8000,
         signal,
@@ -422,6 +431,7 @@ export function courseFromDocument(text: string, signal?: AbortSignal) {
     return call<{ topic: string; summary: string }>('from-document', courseModels().intake, {
         prompt: prompts.course.fromDocument(text.slice(0, 12_000)),
         schema: FROM_DOCUMENT_SCHEMA,
+        tier: 'lite',
         effort: 'low',
         maxTokens: 2000,
         signal,
@@ -451,13 +461,15 @@ export async function translateSectionLlm(
     section: Pick<LessonSection, 'title' | 'md' | 'quiz' | 'myths'>,
     language: string,
     signal?: AbortSignal,
+    script: Script = 'native',
 ): Promise<{ section: Pick<LessonSection, 'title' | 'md' | 'quiz' | 'myths'>; usd: number; chars: number }> {
     const model = courseModels().writer;
     const { text: md, fences } = fenceOut(section.md ?? '');
     const input = JSON.stringify({ title: section.title, md, quiz: section.quiz ?? [], myths: section.myths ?? [] });
-    const prompt = prompts.course.translateSection(language, input);
+    const prompt = prompts.course.translateSection(language, input, script);
     const r = await llmJson<any>({
         feature: 'translation',
+        tier: 'fast',
         model,
         system: prompt.system,
         user: prompt.user,

@@ -23,6 +23,7 @@ import {
 } from './board/board';
 import { ClarifyConfig, readClarifyConfig } from './clarify.config';
 import { isLanguage, languageOf, topOf, translate } from '../../services/sarvam/sarvam';
+import { isScript, scriptFor, type Script } from '../../services/ai/router';
 import { BudgetError, ledger } from '../../services/sarvam/budget';
 import { LimitError, UsageLimits } from '../access/usage-limits';
 import { ClarifyUsageService } from './clarify-usage.service';
@@ -62,6 +63,8 @@ export type Prepared = {
     text?: string;
     /** The learner's language, or 'auto' until Saaras detects it from the recording. */
     lang: string;
+    /** The script the learner asked for; undefined: the language's default (router.ts defaultScript). */
+    script?: Script;
 };
 export const isRefusal = (p: Prepared | Refusal): p is Refusal => (p as Refusal).refused === true;
 
@@ -132,6 +135,7 @@ export class CoachClarifyService {
             chapterId?: string;
             text?: string;
             lang?: string;
+            script?: string;
             audio?: { buffer: Buffer; mimetype: string };
         },
     ): Promise<Prepared | Refusal> {
@@ -178,7 +182,8 @@ export class CoachClarifyService {
                 'You have asked a lot today. Hey Coach is back tomorrow.',
             );
         const lang = input.lang && isLanguage(input.lang) ? input.lang : 'auto';
-        return { userId, day, lesson, chapterId, audio: input.audio, text: text || undefined, lang };
+        const script = isScript(input.script) ? input.script : undefined;
+        return { userId, day, lesson, chapterId, audio: input.audio, text: text || undefined, lang, script };
     }
 
     async *run(p: Prepared, signal: AbortSignal): AsyncGenerator<ClarifyEvent> {
@@ -204,6 +209,9 @@ export class CoachClarifyService {
             }
             const question = stripWake(heard).slice(0, cfg.maxQuestionChars);
             const lang = isLanguage(p.lang) ? p.lang : 'en-IN';
+            const script = scriptFor(lang, p.script);
+            // Stored answers are reused per language and script: native-script answers keep the language code.
+            const voiceKey = lang === 'en-IN' || script === 'native' ? lang : `${lang}-latin`;
             yield { event: 'transcript', data: { text: question, language: lang } };
             if (question.split(/\s+/).filter(Boolean).length < 2) {
                 await this.usage.refundAsk(p.userId, p.day);
@@ -229,7 +237,7 @@ export class CoachClarifyService {
             mark('guard');
             if (guard.decision !== 'answer' || !guard.question.trim()) {
                 const unclear = guard.decision === 'unclear';
-                const message = await this.inLanguage(unclear ? UNCLEAR_MESSAGE : this.declineMessage(p.lesson), lang);
+                const message = await this.inLanguage(unclear ? UNCLEAR_MESSAGE : this.declineMessage(p.lesson), lang, script);
                 const noteId = await this.note(p, 'declined', question, null, false, { guard });
                 if (unclear) await this.usage.refundAsk(p.userId, p.day);
                 else await this.usage.add(p.userId, p.day, { declines: 1 });
@@ -257,7 +265,7 @@ export class CoachClarifyService {
             const emb = await embedding;
             calls.push({ role: 'embed', model: cfg.embedModel, input: emb.tokens, output: 0 });
             const vec = toVector(emb.vector);
-            const reuse = await this.findReuse(az, cfg, p.lesson, asked, vec, calls, signal, mark, lang);
+            const reuse = await this.findReuse(az, cfg, p.lesson, asked, vec, calls, signal, mark, voiceKey);
             if (reuse) {
                 const { hit, match } = reuse;
                 await this.db.query(`UPDATE coach_clarifications SET hit_count = hit_count + 1 WHERE id = $1`, [
@@ -295,6 +303,7 @@ export class CoachClarifyService {
                 const message = await this.inLanguage(
                     "You have used today's new explanations. Your saved notes are still here, and Hey Coach is back tomorrow.",
                     lang,
+                    script,
                 );
                 gotSomething = true;
                 yield {
@@ -307,7 +316,7 @@ export class CoachClarifyService {
             const { review, teacherModel } = composed;
             let { board } = composed;
             if (!board || !review || !review.safe) {
-                const message = await this.inLanguage(this.declineMessage(p.lesson), lang);
+                const message = await this.inLanguage(this.declineMessage(p.lesson), lang, script);
                 const noteId = await this.note(p, 'declined', question, null, false, { asked, review });
                 await this.usage.add(p.userId, p.day, {
                     declines: 1,
@@ -323,12 +332,13 @@ export class CoachClarifyService {
             }
             const status = passes(review, cfg.shareScore) ? 'published' : 'private';
             // The answer is written and reviewed in English; the learner reads and hears it in their language.
-            if (lang !== 'en-IN') board = await this.inLanguageBoard(board, lang);
+            if (lang !== 'en-IN') board = await this.inLanguageBoard(board, lang, script);
 
             /* 5. Voice every scene in the tutor's voice, with word timings for the board. */
             yield { event: 'stage', data: { stage: 'voicing' } };
             const { id, ttsChars, usd } = await this.voiceAndSave(cfg, {
                 lang,
+                voiceKey,
                 lessonKey: p.lesson.key,
                 chapterId: p.chapterId,
                 asked,
@@ -418,6 +428,7 @@ export class CoachClarifyService {
             user: g.user(question),
             schemaName: 'curriculum_guard',
             schema: GUARD_SCHEMA,
+            tier: 'lite',
             effort: 'low',
             maxTokens: 1500,
             signal,
@@ -488,6 +499,7 @@ export class CoachClarifyService {
             user: m.user,
             schemaName: 'reuse_match',
             schema: MATCH_SCHEMA,
+            tier: 'lite',
             effort: 'low',
             maxTokens: 1500,
             signal,
@@ -538,6 +550,7 @@ export class CoachClarifyService {
                     user: tp.user,
                     schemaName: 'blackboard_lesson',
                     schema: TEACHER_SCHEMA,
+                    tier: 'fast',
                     strict: false,
                     effort: cfg.teacherEffort,
                     maxTokens: 9000,
@@ -574,6 +587,7 @@ export class CoachClarifyService {
                 user: rp.user,
                 schemaName: 'clarification_review',
                 schema: REVIEW_SCHEMA,
+                tier: 'fast',
                 effort: 'low',
                 maxTokens: 2500,
                 signal,
@@ -595,6 +609,8 @@ export class CoachClarifyService {
         cfg: ClarifyConfig,
         o: {
             lang: string;
+            /** The voice column: the language, with "-latin" for a romanised answer. */
+            voiceKey?: string;
             lessonKey: string;
             chapterId: string | null;
             asked: string;
@@ -646,7 +662,7 @@ export class CoachClarifyService {
                 o.asked,
                 o.vec,
                 JSON.stringify(o.board),
-                o.lang,
+                o.voiceKey ?? o.lang,
                 o.status,
                 JSON.stringify(o.review),
                 JSON.stringify({
@@ -685,19 +701,19 @@ export class CoachClarifyService {
 
     /** A fixed English line in the learner's language (Sarvam Translate), cached per process. */
     private translated = new Map<string, string>();
-    private async inLanguage(text: string, lang: string): Promise<string> {
+    private async inLanguage(text: string, lang: string, script?: Script): Promise<string> {
         if (lang === 'en-IN') return text;
-        const k = `${lang}\n${text}`;
+        const k = `${lang}/${script ?? ''}\n${text}`;
         const hit = this.translated.get(k);
         if (hit) return hit;
-        const out = await translate(text, lang, { feature: 'coach' }).catch(() => text);
+        const out = await translate(text, lang, { feature: 'coach', script }).catch(() => text);
         this.translated.set(k, out);
         return out;
     }
 
     /** The board's words in `lang` (Sarvam Translate): titles, spoken lines, headings and notes. Diagram labels stay. */
-    private async inLanguageBoard<B extends Clarification>(board: B, lang: string): Promise<B> {
-        const tr = (s: string) => (s && s.trim() ? translate(s, lang, { feature: 'coach' }).catch(() => s) : Promise.resolve(s));
+    private async inLanguageBoard<B extends Clarification>(board: B, lang: string, script?: Script): Promise<B> {
+        const tr = (s: string) => (s && s.trim() ? translate(s, lang, { feature: 'coach', script }).catch(() => s) : Promise.resolve(s));
         const [title, summary, example, takeaway] = await Promise.all(
             [board.title, board.summary, board.example, board.takeaway].map(tr),
         );

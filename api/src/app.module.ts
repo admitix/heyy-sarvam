@@ -10,6 +10,7 @@ import { AccessModule, SiteThrottlerGuard } from './modules/access/access.guard'
 import { createContextLogger } from './logger/winston.logger';
 import { sarvamConfigured } from './services/sarvam/sarvam';
 import { BudgetError, SarvamLedgerStore } from './services/sarvam/budget';
+import { logRoute } from './services/ai/router';
 
 /**
  * Accounts and Pro billing live in the private submodule src/core. When it is checked out, its AccountModule and
@@ -37,6 +38,8 @@ function privateModules(): DynamicModule['imports'] {
     return [];
 }
 const PRIVATE = privateModules();
+// Which provider answers model calls (AI_ROUTE, and the fallback the private core registers), logged once.
+logRoute();
 
 const errorLog = createContextLogger('ExceptionFilter');
 

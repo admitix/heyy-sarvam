@@ -12,11 +12,10 @@ export function SiteFooter() {
             <Wordmark />
           </Link>
           <p className="mt-4 max-w-[38ch] text-[14px] leading-relaxed text-[var(--lv2-ink-2)]">
-            Ask for any course in your language. Lessons, a voice tutor and graded practice every week, in 11 Indian
-            languages.
+            Type a subject. Get a course from beginner to advanced. Learn it out loud, in 11 languages. Doubts welcome.
           </p>
           <p className="mt-3 text-[13px] text-[var(--lv2-muted)]">
-            Built on Sarvam AI: Sarvam 105B, Saaras, Bulbul, Sarvam Translate, Gemma 4 and EmbeddingGemma.
+            Built on Sarvam AI. Sarvam 105B writes the lessons. Saaras listens. Bulbul speaks. Sarvam Translate translates.
           </p>
         </div>
         <nav aria-label="Site">
@@ -38,14 +37,17 @@ export function SiteFooter() {
             </li>
             <li>
               <a href="https://github.com/admitix/heyy-sarvam" rel="noopener" className={LINK_CLASS}>
-                Source on GitHub
+                Source code on GitHub
               </a>
             </li>
           </ul>
         </nav>
       </div>
       <div className="mx-auto max-w-6xl border-t border-[var(--lv2-line)] px-5 py-6 text-[14px] text-[var(--lv2-muted)] sm:px-6">
-        &copy; {new Date().getFullYear()} Admitix. All rights reserved.
+        <span className="flex flex-wrap justify-between gap-2">
+          <span>&copy; {new Date().getFullYear()} Admitix. All rights reserved.</span>
+          <span>Made in India. Tested on real doubts.</span>
+        </span>
       </div>
     </footer>
   );

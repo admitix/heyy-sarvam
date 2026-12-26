@@ -150,8 +150,9 @@ export class CourseNarrationService {
     private async record(lessonId: string, courseId: string, v: VoiceId, key: string, text: string) {
         const t0 = Date.now();
         const signal = AbortSignal.timeout(90_000);
-        // Sarvam Translate puts the line into the language, then Bulbul speaks it.
-        const spoken = v === 'en-IN' ? text : await translate(text, v, { signal, feature: 'voice' });
+        // The line is put into the language, code-mixed, then spoken. Only the voice is heard, never the text, so it is
+        // written in the native script, which every voice reads best.
+        const spoken = v === 'en-IN' ? text : await translate(text, v, { signal, feature: 'voice', script: 'native' });
         const { mp3, chars } = await speak(spoken, v, 'voice', signal);
         const ms = estimateMs(spoken);
         await this.store().put(storeId(lessonId, v), `${key}.mp3`, mp3);

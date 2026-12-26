@@ -1,16 +1,19 @@
-/** The languages a learner can pick (the API's list). Lessons, the tutor's voice and Hey Coach follow the choice. */
+/**
+ * The languages a learner can pick (the API's list). Lessons, the tutor's voice and Hey Coach follow the choice.
+ * `mix` names the code-mixed style the lessons use: everyday words in the language, technical words in English.
+ */
 export const LANGUAGES = [
-  { code: "en-IN", name: "English", native: "English" },
-  { code: "hi-IN", name: "Hindi", native: "हिन्दी" },
-  { code: "bn-IN", name: "Bengali", native: "বাংলা" },
-  { code: "ta-IN", name: "Tamil", native: "தமிழ்" },
-  { code: "te-IN", name: "Telugu", native: "తెలుగు" },
-  { code: "kn-IN", name: "Kannada", native: "ಕನ್ನಡ" },
-  { code: "ml-IN", name: "Malayalam", native: "മലയാളം" },
-  { code: "mr-IN", name: "Marathi", native: "मराठी" },
-  { code: "gu-IN", name: "Gujarati", native: "ગુજરાતી" },
-  { code: "pa-IN", name: "Punjabi", native: "ਪੰਜਾਬੀ" },
-  { code: "od-IN", name: "Odia", native: "ଓଡ଼ିଆ" },
+  { code: "en-IN", name: "English", native: "English", mix: "English" },
+  { code: "hi-IN", name: "Hindi", native: "हिन्दी", mix: "Hinglish" },
+  { code: "bn-IN", name: "Bengali", native: "বাংলা", mix: "Benglish" },
+  { code: "ta-IN", name: "Tamil", native: "தமிழ்", mix: "Tanglish" },
+  { code: "te-IN", name: "Telugu", native: "తెలుగు", mix: "Telugu + English" },
+  { code: "kn-IN", name: "Kannada", native: "ಕನ್ನಡ", mix: "Kanglish" },
+  { code: "ml-IN", name: "Malayalam", native: "മലയാളം", mix: "Manglish" },
+  { code: "mr-IN", name: "Marathi", native: "मराठी", mix: "Marathi + English" },
+  { code: "gu-IN", name: "Gujarati", native: "ગુજરાતી", mix: "Gujarati + English" },
+  { code: "pa-IN", name: "Punjabi", native: "ਪੰਜਾਬੀ", mix: "Punjabi + English" },
+  { code: "od-IN", name: "Odia", native: "ଓଡ଼ିଆ", mix: "Odia + English" },
 ] as const;
 export type Lang = (typeof LANGUAGES)[number]["code"];
 export const DEFAULT_LANG: Lang = "en-IN";

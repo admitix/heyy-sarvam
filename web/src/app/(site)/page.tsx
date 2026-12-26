@@ -1,16 +1,16 @@
 import type { Metadata } from "next";
+import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
-import { ArrowRight, AudioLines, BookOpenCheck, Check, ClipboardCheck, Compass, Languages, PenLine, ShieldCheck, Sparkles } from "lucide-react";
+import { ArrowRight, ArrowUpRight, AudioLines, Check, Mic, PenLine, Sparkles } from "lucide-react";
 import { Nav } from "@/components/v2/nav";
 import { SiteFooter } from "@/components/v2/site-footer";
 import { AskBox, AskChips } from "@/components/courses/ask-box";
-import { CourseCard, catalogueMeta, toneOf } from "@/components/courses/course-card";
-import { HeroStage } from "@/components/courses/hero-stage";
-import { Reveal } from "@/components/courses/reveal";
+import { CourseCard, catalogueMeta } from "@/components/courses/course-card";
+import { HowItWorks, LandingFx } from "@/components/courses/landing";
 import { getCatalogue, getLive } from "@/lib/courses/api";
 import { graph, organization, website } from "@/lib/seo";
-import { LANGUAGES } from "@/lib/lang";
+import { LANGUAGES, type Lang } from "@/lib/lang";
 import "./heyy.css";
 
 /**
@@ -27,242 +27,321 @@ function JsonLd({ data }: { data: Record<string, unknown> }) {
 }
 
 export const metadata: Metadata = {
-  title: "heyy.coach: any subject, a complete course, in your language",
+  title: "heyy.coach: learn anything, in your language",
   description:
-    "Tell heyy.coach what you want to learn. Get a course from beginner to advanced with a voice tutor, Hey Coach and reviewed practice, in 11 Indian languages. Built on Sarvam AI.",
+    "Type any subject and get a course from beginner to advanced. A voice tutor teaches it out loud. Ask Hey Coach your doubts. Practise every week. 11 languages.",
   alternates: { canonical: "/" },
 };
 export const revalidate = 30;
 
-const STAGE: Record<string, string> = {
-  queued: "In the queue",
-  waiting: "Next up",
-  outline: "Designing the curriculum",
-  outline_done: "Curriculum ready",
-  planning_week: "Planning lessons",
-  week_planned: "Lessons planned",
-  writing: "Writing lessons",
-  reviewing: "Fact-checking",
-  revising: "Improving",
-  lesson_ready: "Lessons ready",
-  practice: "Writing practice",
-  done: "Ready",
+/** One sentence, said the way each language's lessons say it: everyday words in the language, technical words in English. */
+const SAMPLES: Record<Lang, string> = {
+  "en-IN": "A variable is a box that holds a value.",
+  "hi-IN": "Variable एक डिब्बा है, जिसमें value रखी जाती है।",
+  "bn-IN": "Variable হলো একটা বাক্স, যেখানে value রাখা হয়।",
+  "ta-IN": "Variable ஒரு பெட்டி மாதிரி, அதுல value-ஐ வைக்கலாம்.",
+  "te-IN": "Variable ఒక డబ్బా లాంటిది, అందులో value ని దాచుకోవచ్చు.",
+  "kn-IN": "Variable ಒಂದು ಡಬ್ಬಿ ಇದ್ದ ಹಾಗೆ, ಅದರಲ್ಲಿ value ಇಡಬಹುದು.",
+  "ml-IN": "Variable ഒരു പെട്ടി പോലെയാണ്, അതിൽ value സൂക്ഷിക്കാം.",
+  "mr-IN": "Variable म्हणजे एक डबा, ज्यात value ठेवली जाते.",
+  "gu-IN": "Variable એટલે એક ડબ્બો, જેમાં value રાખવામાં આવે છે.",
+  "pa-IN": "Variable ਇੱਕ ਡੱਬਾ ਹੈ, ਜਿਸ ਵਿੱਚ value ਰੱਖੀ ਜਾਂਦੀ ਹੈ।",
+  "od-IN": "Variable ହେଉଛି ଗୋଟିଏ ବାକ୍ସ, ଯେଉଁଥିରେ value ରଖାଯାଏ।",
 };
 
+const LESSON_PARTS = ["Short version", "Mental model", "Concepts", "Worked example", "Real-world use", "Common mistakes", "Exercise", "Self-check"];
+
+const PLANS = [
+  { name: "No account", price: "₹0", items: ["Lesson 1 of every course", "The voice tutor"], note: "Try before you trust us." },
+  { name: "Free account", price: "₹0", items: ["Week 1 of every course", "Hey Coach for your doubts", "Graded practice", "Ask for new courses"], note: "No card. We checked twice." },
+  { name: "Pro · monthly or yearly", price: "Pro", items: ["Every week of every course", "Beginner to advanced", "Tutor, Hey Coach and practice in all of it"], note: "For people who finish things.", pro: true },
+];
+
+const FAQ = [
+  { q: "Can it really teach any subject?", a: "Almost any. We say no to subjects that cause serious harm, such as weapons or malware. Sourdough is fine." },
+  { q: "How fast is a new course ready?", a: "Lesson 1 is usually ready in about two minutes. The rest of the week arrives while you study." },
+  { q: "Do I need an account?", a: "Not for lesson 1 of any course. A free account opens week 1, Hey Coach and practice. Pro opens every week." },
+  { q: "What is “code-mixed”?", a: "Everyday words in your language, technical words in English. It is how most of us talk anyway." },
+  { q: "Is Hey Coach listening all the time?", a: "The wake word check runs on your device. Your question goes to us after you say “Hey Coach” or press Ask." },
+  { q: "Who writes the lessons?", a: "Sarvam 105B writes each lesson to a fixed structure. A second pass checks it for errors and sends it back for fixes." },
+  { q: "Is this medical, legal or financial advice?", a: "No. Those courses explain the ideas. They tell you when to see a professional. We are a coach, not a doctor." },
+];
+
 /**
- * heyy.coach home. One promise (any subject, a complete course, fast), one action (the ask box), then proof: the live
- * strip, real courses, how it works, what is inside, the Sarvam AI behind it. Copy follows Simplified Technical English:
- * short sentences, active voice, one idea per sentence. Motion is CSS and motion/react, and stops for reduced motion.
+ * heyy.coach home. One promise (learn anything, in your language), one action (the ask box), then proof: how it works,
+ * a real lesson, the languages, real courses, prices and plain answers. Copy follows Simplified Technical English.
+ * Motion is GSAP in components/courses/landing.tsx; every word is in this HTML without it.
  */
 export default async function Home() {
   const [cat, live] = await Promise.all([getCatalogue({ limit: 12 }), getLive()]);
   const courses = cat?.courses ?? [];
-  const building = (live ?? []).filter((l) => l.status === "running" || l.status === "queued");
-  const strip = [
-    ...(live ?? []).map((l) => ({ slug: l.slug, title: l.title, stream: l.stream, tag: STAGE[l.stage] ?? "Being written", hot: l.status === "running" })),
-    ...courses.map((c) => ({ slug: c.slug, title: c.title, stream: c.stream, tag: `${c.weeks_planned} weeks`, hot: false })),
-  ].filter((x, i, a) => a.findIndex((y) => y.slug === x.slug) === i);
+  const building = (live ?? []).filter((l) => l.status === "running" || l.status === "queued").length;
   const total = (cat?.streams ?? []).reduce((a, s) => a + s.n, 0);
 
   return (
     <>
       <JsonLd data={graph(organization(), website())} />
       <Nav active="home" />
-      <main id="main" className="heyy">
-        {/* ── Hero ── */}
-        <section className="relative overflow-hidden px-5 pb-20 pt-32 sm:px-6 sm:pt-40">
-          <div aria-hidden className="heyy-hero-glow" />
-          <div aria-hidden className="heyy-grid-bg" />
-          <HeroStage />
-          <div className="relative mx-auto max-w-3xl text-center">
-            <Link href="/courses" className="heyy-pill-in lv2-mono inline-flex items-center gap-2 rounded-full border border-[var(--lv2-line)] bg-[var(--lv2-card)] px-3 py-1.5 text-[11px] uppercase tracking-[0.1em] text-[var(--lv2-ink-2)] hover:border-[var(--lv2-ink)]">
-              <span className="heyy-live-dot" aria-hidden />
-              {building.length ? `${building.length} course${building.length > 1 ? "s" : ""} being written now` : `${total} courses in the catalogue`}
-              <ArrowRight aria-hidden size={12} />
-            </Link>
-            <h1 className="heyy-title heyy-rise mt-6 text-[var(--lv2-ink)]">
-              Any subject.
-              <br />
-              <em className="heyy-serif heyy-shine">A complete course.</em>
-            </h1>
-            <p className="heyy-rise heyy-d1 mx-auto mt-6 max-w-xl text-[18px] leading-relaxed text-[var(--lv2-ink-2)] sm:text-[19px]">
-              Tell us what you want to learn. We build a course from beginner to advanced, with a voice tutor, Hey Coach for your questions and practice that gets reviewed. Read and listen in your language: English or 10 Indian languages.
-            </p>
-            <div className="heyy-rise heyy-d2 mx-auto mt-9 max-w-2xl text-left">
-              <Suspense>
-                <AskBox autoFocus />
-              </Suspense>
-              <div className="mt-1 flex justify-center">
-                <AskChips />
+      <LandingFx>
+        <main id="main" className="heyy">
+          {/* ── Hero ── */}
+          <section className="px-2 pt-[76px] sm:px-4 sm:pt-[88px]">
+            <div className="heyy-hero relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] px-5 pb-12 pt-10 sm:rounded-[36px] sm:px-10 sm:pb-16 sm:pt-14 lg:px-14 lg:pb-20 lg:pt-16">
+              <div aria-hidden className="heyy-dots-bg absolute inset-0 opacity-50" />
+              <div className="relative grid items-center gap-8 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-6">
+                <div>
+                  {(building > 0 || total > 0) && (
+                    <Link href="/courses" data-hero-after className="lv2-mono inline-flex items-center gap-2 rounded-full border border-[#0a0a08]/15 bg-[#fffcf2] px-3 py-1.5 text-[11px] uppercase tracking-[0.1em] text-[#2a2924] hover:border-[#0a0a08]">
+                      <span className="heyy-live-dot" aria-hidden />
+                      {building > 0 ? `${building} course${building > 1 ? "s" : ""} being written now` : `${total} courses ready to take`}
+                      <ArrowRight aria-hidden size={12} />
+                    </Link>
+                  )}
+                  <h1 data-headline className="heyy-display heyy-headline mt-5 text-[#0a0a08]">
+                    <span data-split>Learn anything.</span>
+                    <br />
+                    <span data-hl className="heyy-hl">
+                      <span>In your language.</span>
+                    </span>
+                  </h1>
+                  <p data-hero-after className="mt-6 max-w-xl text-[18px] leading-relaxed text-[#2a2924] sm:text-[20px]">
+                    Type a subject. We build the course and teach it out loud. You ask doubts and practise every week.
+                  </p>
+                  <div data-hero-after className="mt-7 max-w-2xl">
+                    <Suspense>
+                      <AskBox />
+                    </Suspense>
+                    <div className="mt-4">
+                      <AskChips />
+                    </div>
+                  </div>
+                </div>
+                <div data-hero-after className="relative mx-auto w-full max-w-[300px] sm:max-w-[420px] lg:max-w-[540px]">
+                  <div data-parallax="-50">
+                    <div data-float="7">
+                      <Image
+                        src="/landing/hero-objects.webp"
+                        alt=""
+                        width={880}
+                        height={880}
+                        priority
+                        sizes="(min-width: 1024px) 540px, (min-width: 640px) 420px, 300px"
+                        className="heyy-objects h-auto w-full"
+                      />
+                    </div>
+                  </div>
+                  <p className="lv2-mono absolute bottom-2 right-0 rotate-[-3deg] rounded-full bg-[#0a0a08] px-3 py-1.5 text-[11px] text-[#d6ff2e] sm:right-4">
+                    Code-mixed. Like you talk.
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        {/* ── Live strip ── */}
-        {strip.length > 0 && (
-          <section aria-label="Courses on heyy.coach" className="heyy-strip border-y border-[var(--lv2-line)] bg-[var(--lv2-card)] py-4">
-            <div className="heyy-marquee">
+          {/* ── How it works ── */}
+          <HowItWorks />
+
+          {/* ── A real lesson ── */}
+          <section aria-labelledby="lesson-title" className="px-2 py-6 sm:px-4">
+            <div className="relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] bg-[#0a0a08] px-5 py-16 text-[#f3f0e4] sm:rounded-[36px] sm:px-10 lg:px-14 lg:py-24">
+              <div aria-hidden className="heyy-grid-dark absolute inset-0" />
+              <div className="relative grid items-center gap-14 lg:grid-cols-2">
+                <div data-reveal>
+                  <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[#d6ff2e]">Inside every lesson</p>
+                  <h2 id="lesson-title" className="heyy-display mt-3 text-[clamp(2.4rem,5vw,4.2rem)]">
+                    Eight parts. <span className="heyy-hl">Zero fluff.</span>
+                  </h2>
+                  <p className="mt-5 max-w-md text-[17px] leading-relaxed text-white/75">
+                    Every lesson has the same eight parts. Read the short version when you are busy. Do the exercise when you are not.
+                  </p>
+                  <ol className="mt-8 grid max-w-md grid-cols-2 gap-2">
+                    {LESSON_PARTS.map((p, i) => (
+                      <li key={p} className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-[14px]">
+                        <span className="lv2-mono text-[11px] text-[#ff7a4f]">0{i + 1}</span>
+                        {p}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+
+                <div data-reveal className="relative mx-auto w-full max-w-[520px] py-8 sm:py-10">
+                  <article aria-label="Sample lesson" className="relative rounded-[24px] bg-[#fffcf2] p-6 text-[#0a0a08] shadow-[0_40px_80px_-30px_rgb(0_0_0/0.8)] sm:p-8">
+                    <p className="lv2-mono text-[11px] uppercase text-[#66645b]">Personal finance · Week 1 · Lesson 3</p>
+                    <h3 className="mt-2 text-[26px] font-semibold leading-tight tracking-[-0.02em]">
+                      Compound interest, <span className="text-[#b02e08]">slowly</span>
+                    </h3>
+                    <p className="lv2-mono mt-5 text-[10px] uppercase text-[#b02e08]">Short version</p>
+                    <p className="mt-1.5 text-[16px] leading-relaxed">
+                      Compound interest matlab <span className="heyy-pen">interest pe bhi interest</span>. Time jitna zyada, growth utni tez.
+                    </p>
+                    <p className="lv2-mono mt-5 text-[10px] uppercase text-[#b02e08]">Worked example</p>
+                    <div className="mt-1.5 rounded-xl bg-[#e8e3d2] px-4 py-3 text-[14px]">
+                      ₹10,000 at 10% a year. Year 1: ₹11,000. Year 2: ₹12,100, not ₹12,000.
+                    </div>
+                    <div className="mt-5 flex items-center gap-3">
+                      <span className="inline-flex items-center gap-2 rounded-full bg-[#0a0a08] px-4 py-2 text-[13px] font-semibold text-[#fffcf2]">
+                        <AudioLines aria-hidden size={14} className="text-[#d6ff2e]" /> Teach me this lesson
+                      </span>
+                      <span className="text-[13px] text-[#66645b]">6 min</span>
+                    </div>
+                  </article>
+                  {[
+                    { t: "Hinglish mode", i: Sparkles, c: "-left-2 top-0 sm:-left-8", f: "6" },
+                    { t: "Pen marks the page", i: PenLine, c: "-bottom-1 right-1 sm:-right-8 sm:bottom-auto sm:top-[96px]", f: "7" },
+                    { t: "Answer out loud", i: Mic, c: "-bottom-1 -left-1 sm:-left-6 sm:bottom-0", f: "8" },
+                    { t: "+20 XP · Coming Sunday", i: Check, c: "-right-2 -top-1 sm:-right-4", f: "6.5", dim: true },
+                  ].map(({ t, i: Icon, c, f, dim }) => (
+                    <span key={t} aria-hidden className={`absolute ${c}`}>
+                      <span data-float={f} className={`heyy-chip ${dim ? "heyy-chip-soon" : ""}`}>
+                        <span className="heyy-chip-icon">
+                          <Icon size={13} />
+                        </span>
+                        {t}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* ── Languages ── */}
+          <section aria-labelledby="lang-title" className="py-24">
+            <div data-reveal className="mx-auto max-w-6xl px-5 sm:px-6">
+              <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-ember)]">11 languages</p>
+              <h2 id="lang-title" className="heyy-display mt-3 max-w-3xl text-[clamp(2.4rem,5vw,4.2rem)] text-[var(--lv2-ink)]">
+                Your language. <span className="heyy-hl">Textbook</span> terms.
+              </h2>
+              <p className="mt-5 max-w-xl text-[17px] leading-relaxed text-[var(--lv2-ink-2)]">
+                Lessons use everyday words in your language. Technical words stay in English, so they match your exams and your job. Pick a language at the top of any page.
+              </p>
+            </div>
+            <div className="heyy-marquee mt-12" aria-label="One sentence in each language">
               {[0, 1].map((k) => (
-                <ul key={k} aria-hidden={k === 1} className="heyy-marquee-track">
-                  {strip.map((s) => (
-                    <li key={`${k}-${s.slug}`}>
-                      <Link href={`/c/${s.slug}`} tabIndex={k === 1 ? -1 : undefined} className="inline-flex items-center gap-2.5 whitespace-nowrap rounded-full px-4 py-1.5 text-[14px] text-[var(--lv2-ink)] hover:bg-[var(--lv2-paper)]">
-                        <span aria-hidden className="h-2 w-2 rounded-full" style={{ background: toneOf(s.stream) }} />
-                        <span className="font-medium">{s.title}</span>
-                        <span className={`lv2-mono text-[10px] uppercase ${s.hot ? "text-[var(--lv2-ember)]" : "text-[var(--lv2-muted)]"}`}>{s.tag}</span>
-                      </Link>
+                <ul key={k} aria-hidden={k === 1} className="heyy-marquee-track heyy-marquee-slow">
+                  {LANGUAGES.map((l) => (
+                    <li key={`${k}-${l.code}`} lang={l.code === "od-IN" ? "or-IN" : l.code} className="w-[280px] shrink-0 rounded-[22px] border border-[var(--lv2-line)] bg-[var(--lv2-card)] p-5">
+                      <p className="lv2-mono text-[11px] uppercase tracking-[0.08em] text-[var(--lv2-ember)]">{l.mix}</p>
+                      <p className="mt-3 text-[17px] leading-snug text-[var(--lv2-ink)]">{SAMPLES[l.code]}</p>
                     </li>
                   ))}
                 </ul>
               ))}
             </div>
           </section>
-        )}
 
-        {/* ── How it works ── */}
-        <section className="mx-auto max-w-6xl px-5 py-24 sm:px-6">
-          <Reveal>
-            <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-ember)]">How it works</p>
-            <h2 className="heyy-h2 mt-2 max-w-2xl text-[var(--lv2-ink)]">From a question to your first lesson in minutes</h2>
-          </Reveal>
-          <ol className="mt-12 grid gap-5 md:grid-cols-3">
-            {[
-              { n: "01", i: Compass, t: "Describe your goal", d: "Write what you want to learn, in your own words. We check the request and match it to the catalogue. If the course exists, it opens at once." },
-              { n: "02", i: PenLine, t: "Start learning at once", d: "A new course gets a full curriculum, beginner to advanced. We open lesson 1 as soon as it is ready. The rest of the week arrives while you study." },
-              { n: "03", i: BookOpenCheck, t: "Progress, and the course grows", d: "Practise and get your work reviewed. When you finish a lesson, we write the next one for you. Anyone after you gets it at once." },
-            ].map((s, i) => (
-              <Reveal as="li" key={s.n} delay={i * 0.08} className="heyy-step relative rounded-[24px] border border-[var(--lv2-line)] bg-[var(--lv2-card)] p-7">
-                <div className="flex items-center justify-between">
-                  <span className="grid h-11 w-11 place-items-center rounded-2xl bg-[var(--lv2-ink)] text-[var(--lv2-volt)]">
-                    <s.i aria-hidden size={20} />
-                  </span>
-                  <span className="lv2-mono text-[13px] text-[var(--lv2-muted)]">{s.n}</span>
+          {/* ── Courses ── */}
+          {courses.length > 0 && (
+            <section aria-labelledby="courses-title" className="border-y border-[var(--lv2-line)] bg-[var(--lv2-paper-2)] px-5 py-24 sm:px-6">
+              <div className="mx-auto max-w-6xl">
+                <div data-reveal className="flex flex-wrap items-end justify-between gap-4">
+                  <div>
+                    <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-ember)]">The catalogue</p>
+                    <h2 id="courses-title" className="heyy-display mt-3 text-[clamp(2.4rem,5vw,4.2rem)] text-[var(--lv2-ink)]">
+                      Courses people are taking
+                    </h2>
+                  </div>
+                  <Link href="/courses" className="inline-flex items-center gap-1.5 font-semibold text-[var(--lv2-ink)] underline-offset-4 hover:underline">
+                    See all {total || ""} courses <ArrowRight aria-hidden size={16} />
+                  </Link>
                 </div>
-                <p className="mt-6 text-[21px] font-semibold text-[var(--lv2-ink)]">{s.t}</p>
-                <p className="mt-2 leading-relaxed text-[var(--lv2-ink-2)]">{s.d}</p>
-              </Reveal>
-            ))}
-          </ol>
-        </section>
-
-        {/* ── Shelves ── */}
-        <section className="border-y border-[var(--lv2-line)] bg-[var(--lv2-paper-2)] px-5 py-24 sm:px-6">
-          <div className="mx-auto max-w-6xl">
-            <Reveal className="flex flex-wrap items-end justify-between gap-4">
-              <div>
-                <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-ember)]">The catalogue</p>
-                <h2 className="heyy-h2 mt-2 text-[var(--lv2-ink)]">Courses learners are taking now</h2>
+                <ul className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                  {courses.slice(0, 6).map((c) => (
+                    <li key={c.slug} data-reveal>
+                      <CourseCard href={`/c/${c.slug}`} title={c.title} stream={c.stream} domain={c.domain} summary={c.summary} meta={catalogueMeta(c)} cover={c.cover_url} />
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <Link href="/courses" className="inline-flex items-center gap-1.5 font-semibold text-[var(--lv2-ink)] underline-offset-4 hover:underline">
-                Browse all {total} courses <ArrowRight aria-hidden size={16} />
+            </section>
+          )}
+
+          {/* ── Pricing teaser ── */}
+          <section aria-labelledby="price-title" className="mx-auto max-w-6xl px-5 py-24 sm:px-6">
+            <div data-reveal className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-ember)]">Pricing</p>
+                <h2 id="price-title" className="heyy-display mt-3 text-[clamp(2.4rem,5vw,4.2rem)] text-[var(--lv2-ink)]">
+                  Start <span className="heyy-hl">free</span>. Pay when you are hooked.
+                </h2>
+              </div>
+              <Link href="/pricing" className="inline-flex items-center gap-1.5 font-semibold text-[var(--lv2-ink)] underline-offset-4 hover:underline">
+                See prices <ArrowRight aria-hidden size={16} />
               </Link>
-            </Reveal>
-            <ul className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {courses.slice(0, 6).map((c, i) => (
-                <Reveal as="li" key={c.slug} delay={i * 0.05}>
-                  <CourseCard href={`/c/${c.slug}`} title={c.title} stream={c.stream} domain={c.domain} summary={c.summary} meta={catalogueMeta(c)} cover={c.cover_url} />
-                </Reveal>
+            </div>
+            <ul className="mt-10 grid gap-5 md:grid-cols-3">
+              {PLANS.map((p) => (
+                <li
+                  key={p.name}
+                  data-reveal
+                  className={`flex flex-col rounded-[24px] p-7 ${p.pro ? "bg-[var(--lv2-ink)] text-[var(--lv2-paper)]" : "border border-[var(--lv2-line)] bg-[var(--lv2-card)] text-[var(--lv2-ink)]"}`}
+                >
+                  <p className={`lv2-mono text-[11px] uppercase tracking-[0.1em] ${p.pro ? "text-[var(--lv2-volt)]" : "text-[var(--lv2-muted)]"}`}>{p.name}</p>
+                  <p className="heyy-display mt-3 text-[44px] leading-none">{p.price}</p>
+                  <ul className="mt-6 space-y-2.5 text-[15px]">
+                    {p.items.map((it) => (
+                      <li key={it} className="flex gap-2.5">
+                        <Check aria-hidden size={17} className={`mt-0.5 shrink-0 ${p.pro ? "text-[var(--lv2-volt)]" : "text-[#3d7a17]"}`} />
+                        {it}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className={`mt-auto pt-8 text-[13px] italic ${p.pro ? "text-white/60" : "text-[var(--lv2-muted)]"}`}>{p.note}</p>
+                </li>
               ))}
             </ul>
-          </div>
-        </section>
+          </section>
 
-        {/* ── Inside ── */}
-        <section className="bg-[var(--lv2-ink)] px-5 py-24 text-[var(--lv2-paper)] sm:px-6">
-          <div className="mx-auto max-w-6xl">
-            <Reveal>
-              <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-volt)]">Inside every course</p>
-              <h2 className="heyy-h2 mt-2 max-w-3xl">A tutor, a coach and a practice room in one place</h2>
-            </Reveal>
-            <div className="mt-12 grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-              {[
-                { i: Sparkles, t: "An AI tutor that points at the page", d: "The tutor teaches each lesson out loud. A pen marks the exact words it explains, and a board draws each idea." },
-                { i: AudioLines, t: "Hey Coach", d: "Stuck? Say \u201cHey Coach\u201d and ask out loud, in your language. The coach answers on a blackboard and saves the answer to your notes." },
-                { i: ClipboardCheck, t: "Practice that gets reviewed", d: "Every week ends with drills, a hands-on lab and a real-world task. You get a score and clear points to improve." },
-                { i: BookOpenCheck, t: "Lessons built to stick", d: "Each lesson has a short summary, a mental model, a worked example, common mistakes, an exercise and a self-check." },
-                { i: Languages, t: "In your language", d: "Pick one of 11 languages. The page, the tutor's voice and Hey Coach's answers all follow it." },
-                { i: ShieldCheck, t: "Checked for accuracy and safety", d: "A second model reviews every lesson for errors. An independent safety model checks every request and every lesson." },
-              ].map(({ i: Icon, t, d }, k) => (
-                <Reveal key={t} delay={(k % 3) * 0.06} className="heyy-feature rounded-[24px] border border-white/10 bg-white/[0.03] p-7">
-                  <Icon aria-hidden className="text-[var(--lv2-volt)]" />
-                  <p className="mt-5 text-[19px] font-semibold">{t}</p>
-                  <p className="mt-2 leading-relaxed text-white/70">{d}</p>
-                </Reveal>
+          {/* ── FAQ ── */}
+          <section aria-labelledby="faq-title" className="mx-auto max-w-3xl px-5 pb-24 sm:px-6">
+            <h2 id="faq-title" data-reveal className="heyy-display text-[clamp(2.4rem,5vw,4.2rem)] text-[var(--lv2-ink)]">
+              Questions
+            </h2>
+            <div className="mt-6 divide-y divide-[var(--lv2-line)] border-y border-[var(--lv2-line)]">
+              {FAQ.map((f) => (
+                <details key={f.q} className="group py-4">
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-4 text-[17px] font-semibold text-[var(--lv2-ink)]">
+                    {f.q}
+                    <span aria-hidden className="text-[22px] leading-none text-[var(--lv2-muted)] transition group-open:rotate-45">
+                      +
+                    </span>
+                  </summary>
+                  <p className="mt-2 leading-relaxed text-[var(--lv2-ink-2)]">{f.a}</p>
+                </details>
               ))}
             </div>
-          </div>
-        </section>
+          </section>
 
-        {/* ── Built on Sarvam AI ── */}
-        <section id="how" className="mx-auto max-w-6xl scroll-mt-28 px-5 py-24 sm:px-6">
-          <Reveal>
-            <p className="lv2-mono text-[12px] uppercase tracking-[0.12em] text-[var(--lv2-ember)]">Built on Sarvam AI</p>
-            <h2 className="heyy-h2 mt-2 max-w-3xl text-[var(--lv2-ink)]">Each part of a course uses the Sarvam model made for it</h2>
-          </Reveal>
-          <ul className="mt-10 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {[
-              ["Sarvam 105B", "Plans the curriculum, writes and reviews lessons, tutor scripts, practice and Hey Coach answers"],
-              ["Saaras", "Hears your question in any of 11 languages, and detects which one you spoke"],
-              ["Bulbul", "Gives the tutor and Hey Coach a voice in your language, made only when you press play"],
-              ["Sarvam Translate", "Translates each lesson once per language, so the next learner gets it at once"],
-              ["Gemma 4", "Checks every request and lesson for safety, as a second opinion"],
-              ["EmbeddingGemma", "Matches your request to courses that exist, and your question to answers given before"],
-            ].map(([m, d], k) => (
-              <Reveal as="li" key={m} delay={(k % 3) * 0.05} className="flex items-start gap-3 rounded-2xl border border-[var(--lv2-line)] bg-[var(--lv2-card)] p-5">
-                <Check aria-hidden size={18} className="mt-1 shrink-0 text-[var(--lv2-moss)]" />
-                <span>
-                  <span className="block font-semibold text-[var(--lv2-ink)]">{m}</span>
-                  <span className="text-[15px] text-[var(--lv2-ink-2)]">{d}</span>
-                </span>
-              </Reveal>
-            ))}
-          </ul>
-          <p className="mt-8 text-[15px] text-[var(--lv2-ink-2)]">
-            Learn in {LANGUAGES.map((l) => l.native).join(" · ")}
-          </p>
-        </section>
-        {/* ── FAQ ── */}
-        <section className="mx-auto max-w-3xl px-5 pb-24 sm:px-6">
-          <h2 className="heyy-h2 text-[var(--lv2-ink)]">Questions</h2>
-          <div className="mt-6 divide-y divide-[var(--lv2-line)] border-y border-[var(--lv2-line)]">
-            {[
-              { q: "Which subjects can I learn?", a: "Almost any subject you can learn: languages, music, programming, business, science, cooking and more. We decline only requests that teach serious harm, such as weapons, malware or self-harm." },
-              { q: "How fast is a new course ready?", a: "Your first lesson is usually ready in about two minutes, and we open it for you. The rest of the week arrives while you study." },
-              { q: "Who writes the courses?", a: "Sarvam 105B writes each lesson to a fixed structure. A second pass checks it for factual errors and wrong answers, and sends it back for fixes." },
-              { q: "Which languages can I learn in?", a: "English, Hindi, Bengali, Tamil, Telugu, Kannada, Malayalam, Marathi, Gujarati, Punjabi and Odia. Choose one at the top of any page. Hey Coach also understands you if you ask in another of these languages." },
-              { q: "Do I need an account?", a: "No. Your progress and notes are kept against a private cookie in this browser." },
-              { q: "Why does a course sometimes open at once?", a: "Another learner asked for the same subject first. Courses are shared, so you get the finished course immediately." },
-              { q: "Is my request public?", a: "No. The catalogue shows only the course title. It never shows what you typed or who asked." },
-              { q: "Is this medical, legal or financial advice?", a: "No. Courses on those subjects teach understanding. They tell you when to talk to a qualified professional." },
-            ].map((f) => (
-              <details key={f.q} className="group py-4">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-[17px] font-semibold text-[var(--lv2-ink)]">
-                  {f.q}
-                  <span aria-hidden className="text-[22px] leading-none text-[var(--lv2-muted)] transition group-open:rotate-45">+</span>
-                </summary>
-                <p className="mt-2 leading-relaxed text-[var(--lv2-ink-2)]">{f.a}</p>
-              </details>
-            ))}
-          </div>
-        </section>
-
-        {/* ── Final ask ── */}
-        <section className="px-5 pb-24 sm:px-6">
-          <div className="relative mx-auto max-w-4xl overflow-hidden rounded-[32px] bg-[var(--lv2-ink)] px-6 py-14 text-center text-[var(--lv2-paper)] sm:px-12">
-            <div aria-hidden className="heyy-hero-glow opacity-60" />
-            <h2 className="heyy-h2 relative">
-              What will you <em className="heyy-serif">learn</em> next?
-            </h2>
-            <p className="relative mx-auto mt-3 max-w-lg text-white/70">Write it down. Your first lesson is a few minutes away.</p>
-            <div className="relative mx-auto mt-8 max-w-2xl text-left">
-              <Suspense>
-                <AskBox size="md" id="ask-final" />
-              </Suspense>
+          {/* ── Final ask ── */}
+          <section className="px-2 pb-16 sm:px-4">
+            <div className="heyy-hero relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] px-5 pb-14 pt-36 text-center sm:rounded-[36px] sm:px-10 md:py-24">
+              <Image
+                src="/landing/finish-objects.webp"
+                alt=""
+                width={1376}
+                height={380}
+                loading="lazy"
+                sizes="(min-width: 1400px) 1400px, 100vw"
+                className="heyy-objects-wide pointer-events-none absolute left-0 top-6 w-full md:left-1/2 md:top-1/2 md:max-w-[1400px] md:-translate-x-1/2 md:-translate-y-1/2"
+              />
+              <div className="relative mx-auto max-w-2xl">
+                <h2 className="heyy-display text-[clamp(2.6rem,6vw,5rem)] text-[#0a0a08]">
+                  What do you want to <span className="heyy-hl">learn</span>?
+                </h2>
+                <p className="mx-auto mt-4 max-w-md text-[17px] text-[#2a2924]">Type it below. Lesson 1 is a few minutes away. Procrastination is not a subject. Yet.</p>
+                <div className="mt-8 text-left">
+                  <Suspense>
+                    <AskBox size="md" id="ask-final" />
+                  </Suspense>
+                </div>
+                <Link href="/courses" className="mt-2 inline-flex items-center gap-1.5 text-[15px] font-semibold text-[#0a0a08] underline underline-offset-4">
+                  Or browse the catalogue <ArrowUpRight aria-hidden size={15} />
+                </Link>
+              </div>
             </div>
-          </div>
-        </section>
-      </main>
+          </section>
+        </main>
+      </LandingFx>
       <SiteFooter />
     </>
   );

@@ -275,7 +275,7 @@ export class CoursesController {
     async translation(@Req() req: MaybeAuthed, @Param() p: LessonParams, @Query() q: LangQuery, @Res({ passthrough: true }) res: Response) {
         if (!q.lang || q.lang === 'en-IN') throw new NotFoundException('Choose a language.');
         res.setHeader('Cache-Control', 'private, no-store');
-        const data = await this.service.storedTranslation(p.slug, p.week, p.lesson, q.lang, req.coachUser);
+        const data = await this.service.storedTranslation(p.slug, p.week, p.lesson, q.lang, req.coachUser, q.script);
         if (!data) throw new NotFoundException('No such lesson.');
         if ('locked' in data) throw new HttpException(this.access.lockMessage(data.locked), this.access.lockStatus(data.locked));
         return { message: 'Translation.', statusCode: HttpStatus.OK, data };
@@ -293,7 +293,7 @@ export class CoursesController {
     @Throttle({ default: { ttl: 60 * 60_000, limit: 6 } })
     async translate(@Req() req: Authed, @Param() p: LessonParams, @Query() q: LangQuery) {
         if (!q.lang || q.lang === 'en-IN') throw new NotFoundException('Choose a language.');
-        const data = await this.service.translation(p.slug, p.week, p.lesson, q.lang, req.coachUser);
+        const data = await this.service.translation(p.slug, p.week, p.lesson, q.lang, req.coachUser, q.script);
         if (!data) throw new NotFoundException('No such lesson.');
         if ('locked' in data) throw new HttpException(this.access.lockMessage(data.locked), this.access.lockStatus(data.locked));
         return { message: 'Translation.', statusCode: HttpStatus.OK, data };

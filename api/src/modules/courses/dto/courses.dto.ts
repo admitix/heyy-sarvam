@@ -82,6 +82,11 @@ export class LangQuery {
     @IsOptional()
     @IsIn(LANGS)
     lang?: (typeof LANGS)[number];
+
+    /** How a translation is written: "native" script or "latin" (romanised); default by language. */
+    @IsOptional()
+    @IsIn(['native', 'latin'])
+    script?: 'native' | 'latin';
 }
 
 /** Form fields sent with a spoken practice answer (the audio is the multipart "audio" part, up to two clips). */

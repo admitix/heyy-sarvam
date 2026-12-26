@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 /** What Pro adds, in one list for the plan card and the billing page. */
 const PRO_POINTS = [
   "Every week of every course, to advanced",
-  "New weeks written as you progress",
+  "We write new weeks as you progress",
   "The voice tutor and Hey Coach on every lesson",
   "Graded practice every week: drills, a lab and a real-world task",
   "All 11 languages",
@@ -63,20 +63,20 @@ export function HeyyPlans({ initialCurrency }: { initialCurrency?: Currency | nu
           cadence=""
           blurb="Try any course before you sign up."
           cta={{ href: "/courses", label: "Browse courses" }}
-          items={["Lesson 1 of every course", "The voice tutor on lesson 1", "In 11 Indian languages"]}
+          items={["Lesson 1 of every course", "The voice tutor on lesson 1", "In 11 languages"]}
         />
         <Plan
           name="Free account"
           price={money(0, currency)}
           cadence="forever"
-          blurb="Start a subject properly. No card needed."
+          blurb="Start a subject properly. We do not ask for a card."
           cta={{ href: "/signup?redirect=%2F%23ask", label: "Create a free account" }}
           items={[
             "Ask for a course on any subject",
             "All of week 1 of every course",
-            "Hey Coach: ask about any lesson",
+            "Hey Coach for your doubts",
             "Graded practice for week 1",
-            "Progress saved on every device",
+            "Your progress on every device",
           ]}
         />
         <Plan

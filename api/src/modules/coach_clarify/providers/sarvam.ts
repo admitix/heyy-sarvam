@@ -13,12 +13,15 @@ import {
     type PrismAnswer,
     type PrismQuestion,
 } from '../../../services/sarvam/sarvam';
+import { fallbackProvider, type Tier } from '../../../services/ai/router';
 
 /**
  * Hey Coach on Sarvam AI: Sarvam Prism for the guard's answer-or-decline decision, Sarvam 105B for the guard's
  * rewrite (and as the guard when Prism fails), matcher, teacher and reviewer (strict JSON Schema), EmbeddingGemma 2
  * for the reuse search, Saaras v4 for the question and the word timings, and Bulbul for the voice.
  * The service calls only this surface, so it never sees HTTP or keys. Every call is billed to the 'coach' feature.
+ * The calls go through the AI router (services/ai/router.ts), so a fallback provider can answer them; its errors are
+ * ProviderErrors too.
  */
 export type Usage = { input: number; output: number; cached?: number; written?: number };
 export type JsonResult<T> = { data: T; usage: Usage; model: string };
@@ -36,13 +39,15 @@ export class ProviderError extends Error {
 }
 
 const wrap = (e: unknown): never => {
-    if (e instanceof SarvamError) throw new ProviderError(e.message, e.status);
+    if (e instanceof SarvamError || (e instanceof Error && e.name === 'AiProviderError'))
+        throw new ProviderError(e.message, (e as SarvamError).status);
     throw e;
 };
 
 export class SarvamClarify {
+    /** Sarvam has a key, or a fallback provider is registered to answer instead. */
     get configured() {
-        return sarvamConfigured();
+        return sarvamConfigured() || Boolean(fallbackProvider());
     }
 
     async json<T>(opts: {
@@ -51,6 +56,8 @@ export class SarvamClarify {
         user: string;
         schemaName: string;
         schema: Record<string, unknown>;
+        /** The model size a fallback provider uses (default 'fast'). */
+        tier?: Tier;
         effort?: 'none' | 'low' | 'medium' | 'high';
         maxTokens?: number;
         signal?: AbortSignal;
@@ -65,6 +72,7 @@ export class SarvamClarify {
         try {
             const r = await llmJson<T>({
                 feature: 'coach',
+                tier: opts.tier ?? 'fast',
                 model: opts.model || CHAT_MODEL(),
                 system: strict
                     ? opts.system

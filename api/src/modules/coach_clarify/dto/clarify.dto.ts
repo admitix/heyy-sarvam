@@ -25,6 +25,11 @@ export class ClarifyAskDto {
     @IsOptional()
     @IsIn(['auto', 'en-IN', 'hi-IN', 'bn-IN', 'ta-IN', 'te-IN', 'kn-IN', 'ml-IN', 'mr-IN', 'gu-IN', 'pa-IN', 'od-IN'])
     lang?: string;
+
+    /** How a non-English answer is written: "native" script or "latin" (romanised); default by language. */
+    @IsOptional()
+    @IsIn(['native', 'latin'])
+    script?: 'native' | 'latin';
 }
 
 export class ClarifyNotesQueryDto {

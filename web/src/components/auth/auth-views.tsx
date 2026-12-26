@@ -75,28 +75,28 @@ type AuthPanel = {
 
 /** What a free account gives today. */
 const ACCOUNT_PANEL: AuthPanel = {
-  heading: "What your free account opens",
-  blurb: "Free, and no card needed. Lesson 1 of every course is open to everyone; an account opens the rest of week 1.",
+  heading: "What a free account gets you",
+  blurb: "It costs nothing. We do not ask for a card. Lesson 1 is open to everyone. An account opens the rest of week 1.",
   highlights: [
     {
       icon: Sparkles,
       title: "Ask for any course",
-      desc: "Any subject, from beginner to advanced. We write the curriculum and the first lessons in minutes.",
+      desc: "Type any subject. We plan it from beginner to advanced. Lesson 1 is usually ready in minutes.",
     },
     {
       icon: Languages,
       title: "All of week 1, in your language",
-      desc: "Every lesson of the opening week, with the voice tutor and graded practice, in 11 Indian languages.",
+      desc: "Every lesson of week 1, with the voice tutor and graded practice. Pick from 11 languages.",
     },
     {
       icon: Mic,
       title: "Hey Coach",
-      desc: "Say “Hey Coach” or type a question during a lesson. The answer is drawn on a board and saved to your notes.",
+      desc: "Say “Hey Coach” or press Ask during a lesson. The coach draws the answer and saves it to your notes.",
     },
     {
       icon: RefreshCw,
       title: "Your progress on every device",
-      desc: "Lessons you finish and practice you submit are saved to your account.",
+      desc: "We save the lessons you finish and the practice you submit. Even the late-night ones.",
     },
   ],
   note: (
@@ -114,12 +114,12 @@ const ACCOUNT_PANEL: AuthPanel = {
 
 /** Halfway through buying Pro: what the account is for. */
 const CHECKOUT_PANEL: AuthPanel = {
-  heading: "Pro lives on your account",
-  blurb: "Sign in or create an account, then pay on the next screen with Stripe.",
+  heading: "Pro belongs to your account",
+  blurb: "Sign in or create an account. Then pay on the next screen with Stripe.",
   highlights: [
-    { icon: Sparkles, title: "Every week of every course", desc: "From beginner to advanced, with new weeks written as you progress." },
-    { icon: Mic, title: "The tutor and Hey Coach on every lesson", desc: "In 11 Indian languages." },
-    { icon: Check, title: "Graded practice every week", desc: "Drills, a lab and a real-world task, reviewed against a rubric." },
+    { icon: Sparkles, title: "Every week of every course", desc: "From beginner to advanced. We write new weeks as you progress." },
+    { icon: Mic, title: "The tutor and Hey Coach on every lesson", desc: "In all 11 languages." },
+    { icon: Check, title: "Graded practice every week", desc: "Drills, a lab and a real-world task. We grade each one against a rubric." },
   ],
 };
 
@@ -422,12 +422,12 @@ export function LoginView() {
 
   return (
     <AuthShell
-      eyebrow={checkout ? "Get Pro" : "Welcome back"}
-      title={checkout ? "Sign in to get Pro" : "Sign in to heyy.coach"}
+      eyebrow={checkout ? "Get Pro" : "Sign in"}
+      title={checkout ? "Sign in to get Pro" : "Welcome back"}
       subtitle={
         checkout
-          ? "Pro belongs to your account, next to your progress. Sign in, then pay on the next screen with Stripe."
-          : "Pick up your courses where you left off, on any device."
+          ? "Pro belongs to your account. Sign in. Then pay on the next screen with Stripe."
+          : "Your courses are where you left them. They did not study without you."
       }
       panel={checkout ? CHECKOUT_PANEL : undefined}
       footer={
@@ -455,10 +455,10 @@ function UserLoginForm({ submitLabel }: { submitLabel: string }) {
 
   function validate(): boolean {
     const next: Record<string, string> = {};
-    if (!email.trim()) next.email = "Email is required.";
+    if (!email.trim()) next.email = "Enter your email address.";
     else if (!isValidEmail(email)) next.email = "Enter a valid email address.";
-    else if (isBlockedEmailDomain(email)) next.email = "Please use a real email address.";
-    if (!password) next.password = "Password is required.";
+    else if (isBlockedEmailDomain(email)) next.email = "Use a real email address. We need to send you a link.";
+    if (!password) next.password = "Enter your password.";
     setErrors(next);
     return Object.keys(next).length === 0;
   }
@@ -478,7 +478,7 @@ function UserLoginForm({ submitLabel }: { submitLabel: string }) {
       window.location.replace(resolvePostAuthRedirect());
     } catch (err) {
       if (err instanceof AuthError && (err.code === "EMAIL_NOT_VERIFIED" || /verif/i.test(err.message))) setNeedsVerify(true);
-      else setServerError(err instanceof AuthError ? err.message : "Something went wrong.");
+      else setServerError(err instanceof AuthError ? err.message : "Something went wrong on our side. Try again.");
       setLoading(false);
     }
   }
@@ -565,11 +565,11 @@ export function SignupView() {
 
   function validate(): boolean {
     const next: Record<string, string> = {};
-    if (!name.trim()) next.name = "Your name is required.";
+    if (!name.trim()) next.name = "Enter your name.";
     const emailErr = getEmailError(email);
     if (emailErr) next.email = emailErr;
     if (!isStrongEnough(password)) next.password = "Use at least 8 characters with a letter and a number.";
-    if (confirm !== password) next.confirm = "Passwords don't match.";
+    if (confirm !== password) next.confirm = "The passwords do not match.";
     setErrors(next);
     return Object.keys(next).length === 0;
   }
@@ -583,7 +583,7 @@ export function SignupView() {
       await coachAuth.register({ name, email, password, marketingConsent: updates });
       setSubmitted(true);
     } catch (err) {
-      setServerError(err instanceof AuthError ? err.message : "Something went wrong.");
+      setServerError(err instanceof AuthError ? err.message : "Something went wrong on our side. Try again.");
     } finally {
       setLoading(false);
     }
@@ -606,8 +606,8 @@ export function SignupView() {
         title="Confirm your email"
         subtitle={
           checkout
-            ? "One quick step. Click the link we sent, sign in, and you'll land on payment."
-            : "One quick step to activate your account."
+            ? "Open the link we sent you. Sign in. Then you go to payment."
+            : "Open the link we sent you to turn on your account. Check spam if it is shy."
         }
         panel={panel}
       >
@@ -642,11 +642,11 @@ export function SignupView() {
   return (
     <AuthShell
       eyebrow="Free account"
-      title={checkout ? "Create your account to get Pro" : "Create your free account"}
+      title={checkout ? "Create an account to get Pro" : "Create a free account"}
       subtitle={
         checkout
-          ? "Pro lives on your account, next to your progress. Confirm your email, then pay on the next screen with Stripe."
-          : "Open all of week 1 of any course, ask Hey Coach and keep your progress on every device. It takes a minute."
+          ? "Pro belongs to your account. Confirm your email. Then pay on the next screen with Stripe."
+          : "Open week 1 of any course and ask Hey Coach your doubts. It takes one minute. We timed it."
       }
       panel={panel}
       footer={
@@ -718,7 +718,7 @@ function VerifyInner() {
   const [token] = useState(() => params.get("token"));
   const [result, setResult] = useState<{ status: "verifying" | "success" | "error"; message: string }>({ status: "verifying", message: "" });
   // A link without a token fails straight away; no request is made.
-  const { status, message } = token ? result : { status: "error" as const, message: "This verification link is missing its token." };
+  const { status, message } = token ? result : { status: "error" as const, message: "This link is not complete. Open it again from the email." };
   // The verification link has no query string of its own, so the target comes from what signup parked.
   const parked = useClientValue(peekPendingRedirect, null);
   const loginHref = parked ? `/login?redirect=${encodeURIComponent(parked)}` : "/login";
@@ -733,24 +733,24 @@ function VerifyInner() {
     coachAuth
       .verifyEmail(token)
       .then(() => setResult({ status: "success", message: "" }))
-      .catch((err) => setResult({ status: "error", message: err instanceof AuthError ? err.message : "We couldn't verify this link." }));
+      .catch((err) => setResult({ status: "error", message: err instanceof AuthError ? err.message : "We could not check this link. Try again." }));
   }, [token]);
 
   if (status === "verifying")
     return (
       <AuthShell eyebrow="Email verification" title="Verifying your email">
-        <Working>Hang tight, this only takes a second.</Working>
+        <Working>Checking the link. This takes a second.</Working>
       </AuthShell>
     );
 
   if (status === "success")
     return (
-      <AuthShell eyebrow="You're all set" title="Email verified" subtitle="Your account is now active.">
+      <AuthShell eyebrow="You're all set" title="Email verified" subtitle="Your account is on.">
         <StatusBadge icon={Check} tone="ok" />
         <p role="status" className="mt-5 text-[16px] leading-relaxed text-[var(--lv2-ink-2)]">
           {checkout
-            ? "Thanks for confirming your email. Sign in and you'll go straight to payment for Pro."
-            : "Thanks for confirming your email. Sign in and your progress starts saving to your account."}
+            ? "Thank you. Sign in to go to payment for Pro."
+            : "Thank you. Sign in. From now on, we save your progress to your account."}
         </p>
         <Link href={loginHref} className={`${CTA_CLASS} mt-7`}>
           {checkout ? "Sign in and continue to payment" : "Sign in"}
@@ -759,7 +759,7 @@ function VerifyInner() {
     );
 
   return (
-    <AuthShell eyebrow="Email verification" title="That link didn't work" subtitle="It may have expired or already been used.">
+    <AuthShell eyebrow="Email verification" title="That link did not work" subtitle="It expired, or someone already used it. Probably you.">
       <StatusBadge icon={X} tone="error" />
       <p role="alert" className="mt-5 text-[16px] leading-relaxed text-[var(--lv2-ink-2)]">
         {message}
@@ -802,7 +802,7 @@ export function ForgotPasswordView() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setServerError(null);
-    if (!email.trim()) return setError("Email is required.");
+    if (!email.trim()) return setError("Enter your email address.");
     if (!isValidEmail(email)) return setError("Enter a valid email address.");
     setError(null);
     setLoading(true);
@@ -810,7 +810,7 @@ export function ForgotPasswordView() {
       await coachAuth.forgotPassword(email);
       setSent(true);
     } catch (err) {
-      setServerError(err instanceof AuthError ? err.message : "Something went wrong.");
+      setServerError(err instanceof AuthError ? err.message : "Something went wrong on our side. Try again.");
     } finally {
       setLoading(false);
     }
@@ -818,7 +818,7 @@ export function ForgotPasswordView() {
 
   if (sent)
     return (
-      <AuthShell eyebrow="Check your email" title="Reset link sent" subtitle="If an account exists for that address, the link is on its way.">
+      <AuthShell eyebrow="Check your email" title="Reset link sent" subtitle="If we have an account for that address, the link is on its way.">
         <StatusBadge icon={MailCheck} tone="info" />
         <p role="status" className="mt-5 text-[16px] leading-relaxed text-[var(--lv2-ink-2)]">
           We sent a password reset link to <span className="break-words font-semibold text-[var(--lv2-ink)]">{email}</span>. The link
@@ -834,7 +834,7 @@ export function ForgotPasswordView() {
     <AuthShell
       eyebrow="Forgot password"
       title="Reset your password"
-      subtitle="Enter your email and we'll send you a reset link."
+      subtitle="Enter your email. We send you a link to set a new password."
       footer={
         <>
           Remembered it?{" "}
@@ -873,10 +873,10 @@ function ResetInner() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setServerError(null);
-    if (!token) return setServerError("This reset link is missing its token.");
+    if (!token) return setServerError("This link is not complete. Open it again from the email.");
     const next: Record<string, string> = {};
     if (!isStrongEnough(password)) next.password = "Use at least 8 characters with a letter and a number.";
-    if (confirm !== password) next.confirm = "Passwords don't match.";
+    if (confirm !== password) next.confirm = "The passwords do not match.";
     setErrors(next);
     if (Object.keys(next).length) return;
     setLoading(true);
@@ -884,7 +884,7 @@ function ResetInner() {
       await coachAuth.resetPassword({ token, password });
       setDone(true);
     } catch (err) {
-      setServerError(err instanceof AuthError ? err.message : "Something went wrong.");
+      setServerError(err instanceof AuthError ? err.message : "Something went wrong on our side. Try again.");
     } finally {
       setLoading(false);
     }
@@ -892,7 +892,7 @@ function ResetInner() {
 
   if (done)
     return (
-      <AuthShell eyebrow="All set" title="Password updated" subtitle="You can now sign in with your new password.">
+      <AuthShell eyebrow="All set" title="Password updated" subtitle="Sign in with your new password.">
         <StatusBadge icon={Check} tone="ok" />
         <p role="status" className="sr-only">
           Password updated.
@@ -907,7 +907,7 @@ function ResetInner() {
     <AuthShell
       eyebrow="Reset password"
       title="Choose a new password"
-      subtitle="Make it something you'll remember."
+      subtitle="Pick one you will remember. Not “password123”."
       footer={
         <Link href="/login" className={TEXT_LINK}>
           Back to sign in

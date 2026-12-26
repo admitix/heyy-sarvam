@@ -6,6 +6,13 @@ import { SarvamError, isLanguage, languageOf, parseDocument, translate, translat
 import { BudgetError, ledger } from '../../services/sarvam/budget';
 import { courseFromDocument, embed, intake, judgeSame, translateSectionLlm } from './course-ai';
 import { gemmaSafety } from './course-safety';
+import { scriptFor, type Script } from '../../services/ai/router';
+
+/**
+ * course_translations.lang: the language code for a native-script translation (where every translation made before
+ * scripts existed is stored), and "<code>-l" for a romanised one (e.g. "hi-IN-l").
+ */
+const translationKey = (lang: string, script: Script) => (script === 'latin' ? `${lang}-l` : lang);
 import { CourseNarrationService } from './course-narration.service';
 import { courseLessonKey } from './course-tutor';
 import { ACCESS_POLICY, type AccessPolicy, type LessonLock } from '../access/access-policy';
@@ -459,6 +466,7 @@ export class CoursesService {
         lessonSlug: string,
         lang: string,
         viewer?: Viewer,
+        script?: string,
     ): Promise<
         | { lang: string; title: string; sections: unknown[] }
         | { pending: true }
@@ -476,7 +484,7 @@ export class CoursesService {
         if (locked) return { locked };
         const [hit] = await this.db.query(`SELECT title, sections FROM course_translations WHERE lesson_id = $1 AND lang = $2`, [
             row.id,
-            lang,
+            translationKey(lang, scriptFor(lang, script)),
         ]);
         return hit ? { lang, title: hit.title, sections: hit.sections } : { pending: true };
     }
@@ -492,12 +500,14 @@ export class CoursesService {
         lessonSlug: string,
         lang: string,
         viewer?: Viewer,
+        scriptAsked?: string,
     ): Promise<
         | { lang: string; title: string; sections: unknown[] }
         | { locked: Exclude<LessonLock, null> }
         | null
     > {
         if (!isLanguage(lang) || lang === 'en-IN') return null;
+        const script = scriptFor(lang, scriptAsked);
         const [row] = await this.db.query(
             `SELECT l.id, l.course_id, l.title, l.sections, l.n, l.status, w.n AS week FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id JOIN courses c ON c.id = l.course_id
              WHERE c.slug = $1 AND w.n = $2 AND l.slug = $3 AND l.status = 'ready' AND c.status <> 'hidden'`,
@@ -508,10 +518,10 @@ export class CoursesService {
         if (locked) return { locked };
         const [hit] = await this.db.query(
             `SELECT title, sections FROM course_translations WHERE lesson_id = $1 AND lang = $2`,
-            [row.id, lang],
+            [row.id, translationKey(lang, script)],
         );
         if (hit) return { lang, title: hit.title, sections: hit.sections };
-        const key = `${row.id}/${lang}`;
+        const key = `${row.id}/${translationKey(lang, script)}`;
         let p = this.translating.get(key);
         if (!p) {
             // Over the day's translation budget: BudgetError (503 with a plain message). Stored translations still open.
@@ -521,7 +531,7 @@ export class CoursesService {
             });
             // Two new translations per account per day (429 past it); a translation that fails is given back.
             const used = await this.limits.take('translation', viewer!.id);
-            p = this.translateLesson(row, lang)
+            p = this.translateLesson(row, lang, script)
                 .catch(async (err) => {
                     await this.limits.release(used);
                     throw err;
@@ -537,17 +547,18 @@ export class CoursesService {
     private async translateLesson(
         row: { id: string; course_id: string; title: string; sections: any[] },
         lang: string,
+        script: Script,
     ) {
         const t0 = Date.now();
-        const out = await translateLessonSections(row, lang, LESSON_TRANSLATOR());
+        const out = await translateLessonSections(row, lang, LESSON_TRANSLATOR(), script);
         const { title, sections, usd, chars, by } = out;
         await this.db.query(
             `INSERT INTO course_translations (lesson_id, lang, title, sections, cost_usd) VALUES ($1,$2,$3,$4,$5)
              ON CONFLICT (lesson_id, lang) DO NOTHING`,
-            [row.id, lang, title, JSON.stringify(sections), usd],
+            [row.id, translationKey(lang, script), title, JSON.stringify(sections), usd],
         );
         await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [row.course_id, usd]);
-        log.info('lesson translated', { lessonId: row.id, lang, chars, by, usd: Number(usd.toFixed(4)), sec: Math.round((Date.now() - t0) / 1000) });
+        log.info('lesson translated', { lessonId: row.id, lang, script, chars, by, usd: Number(usd.toFixed(4)), sec: Math.round((Date.now() - t0) / 1000) });
         return { lang, title, sections };
     }
 }
@@ -561,6 +572,7 @@ export async function translateLessonSections(
     row: { title: string; sections: any[] },
     lang: string,
     mode: 'llm' | 'translate',
+    script: Script = scriptFor(lang),
 ): Promise<{ title: string; sections: any[]; usd: number; chars: number; by: Record<string, number> }> {
     let usd = 0;
     let chars = 0;
@@ -570,7 +582,7 @@ export async function translateLessonSections(
         const tr = (text: string) => {
             chars += text.length;
             usd += translateUsd(text.length);
-            return translateMd(text, lang);
+            return translateMd(text, lang, script);
         };
         by['sarvam-translate']++;
         return {
@@ -587,6 +599,8 @@ export async function translateLessonSections(
             const r = await translateSectionLlm(
                 { title: String(s.title ?? ''), md: String(s.md ?? ''), quiz: s.quiz ?? [], myths: s.myths ?? [] },
                 language,
+                undefined,
+                script,
             );
             usd += r.usd;
             chars += r.chars;
@@ -595,7 +609,8 @@ export async function translateLessonSections(
         } catch (err) {
             // Out of budget, or Sarvam refused the call (no credits, rate limit after retries): the translation fails
             // and can be asked for again. Only an unusable answer (wrong shape, lost code block) falls back.
-            if (err instanceof BudgetError || (err instanceof SarvamError && err.status)) throw err;
+            const providerError = err instanceof SarvamError || (err as Error)?.name === 'AiProviderError';
+            if (err instanceof BudgetError || (providerError && (err as SarvamError).status)) throw err;
             log.warn('section translation fell back to sarvam translate', { kind: s.kind, err: String((err as Error)?.message ?? err).slice(0, 160) });
             return withTranslate(s);
         }
@@ -605,11 +620,11 @@ export async function translateLessonSections(
 }
 
 /** Translates Markdown prose with Sarvam Translate and leaves fenced code blocks untouched. */
-async function translateMd(md: string, lang: string): Promise<string> {
+async function translateMd(md: string, lang: string, script?: Script): Promise<string> {
     if (!md.trim()) return md;
     const parts = md.split(/(```[\s\S]*?```)/g);
     const out: string[] = [];
-    for (const part of parts) out.push(part.startsWith('```') ? part : await translate(part, lang, { feature: 'translation' }));
+    for (const part of parts) out.push(part.startsWith('```') ? part : await translate(part, lang, { feature: 'translation', script }));
     return out.join('');
 }
 

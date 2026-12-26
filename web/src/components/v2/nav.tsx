@@ -22,7 +22,7 @@ export type SiteLink = {
 
 /** One list for the header, its phone menu and the footer, so the three never drift apart. */
 export const SITE_LINKS: SiteLink[] = [
-  { href: "/courses", label: "Courses", key: "courses", note: "Ask for any subject" },
+  { href: "/courses", label: "Courses", key: "courses", note: "Take one or ask for one" },
   { href: "/#how", label: "How it works", key: "home" },
   { href: "/pricing", label: "Pricing", key: "pricing" },
 ];
@@ -73,15 +73,15 @@ export async function Nav({ active }: { active?: SiteArea }) {
             <Suspense>
               <LanguagePicker current={lang} />
             </Suspense>
-            {/* On phones the account lives in the menu, so the bar keeps room for the call to action. */}
+            {/* On phones the account and the call to action give way to the menu and the language picker. */}
             <div className="hidden sm:block">
               <AccountButton />
             </div>
             <Link
               href="/#ask"
-              className="lv2-cta group flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-[14px] font-semibold sm:px-4"
+              className="lv2-cta group hidden h-10 items-center gap-1.5 rounded-xl px-4 text-[14px] font-semibold sm:flex"
             >
-              Start a course
+              Start learning
               <ArrowUpRight
                 size={15}
                 strokeWidth={2.4}

@@ -119,3 +119,109 @@ describe('SarvamLedger', () => {
         await expect(l.ensure('coach', 2)).rejects.toMatchObject({ reason: 'share' });
     });
 });
+
+/* ── AI router (services/ai/router.ts) ──────────────────────────────── */
+
+import { SarvamError } from './sarvam';
+import { BudgetError as RouterBudgetError, MemoryLedgerStore as RouterStore, SarvamLedger as RouterLedger, budgetFor } from './budget';
+import { type AiFallback, decision, defaultScript, mostlyLatin, registerFallback, routeOf, routed, scriptFor, shouldFallBack } from '../ai/router';
+
+describe('AI router', () => {
+    const fake = { name: 'fake' } as AiFallback;
+    const saved = process.env.AI_ROUTE;
+    afterEach(() => {
+        registerFallback(null);
+        if (saved === undefined) delete process.env.AI_ROUTE;
+        else process.env.AI_ROUTE = saved;
+    });
+
+    it('reads AI_ROUTE, defaulting to sarvam', () => {
+        expect(routeOf({})).toBe('sarvam');
+        expect(routeOf({ AI_ROUTE: 'sarvam' })).toBe('sarvam');
+        expect(routeOf({ AI_ROUTE: 'fallback' })).toBe('fallback');
+        expect(routeOf({ AI_ROUTE: ' Fallback ' })).toBe('fallback');
+        expect(routeOf({ AI_ROUTE: 'other' })).toBe('sarvam');
+    });
+
+    it('decides who answers from the route and the registered fallback', () => {
+        expect(decision('fallback', false)).toBe('sarvam');
+        expect(decision('sarvam', false)).toBe('sarvam');
+        expect(decision('fallback', true)).toBe('fallback');
+        expect(decision('sarvam', true)).toBe('sarvam-then-fallback');
+        expect(decision('fallback', true, 'embed')).toBe('fallback');
+        // Stored vectors come from one model: no mixing on a Sarvam error.
+        expect(decision('sarvam', true, 'embed')).toBe('sarvam');
+    });
+
+    it('falls back on provider errors only', () => {
+        expect(shouldFallBack(new SarvamError('no credits', 402))).toBe(true);
+        expect(shouldFallBack(new SarvamError('rate limited', 429))).toBe(true);
+        expect(shouldFallBack(new SarvamError('down', 503))).toBe(true);
+        expect(shouldFallBack(new SarvamError('bad gateway', 502))).toBe(true);
+        expect(shouldFallBack(new TypeError('fetch failed'))).toBe(true);
+        expect(shouldFallBack(new SarvamError('Sarvam 105B failed'))).toBe(true);
+        expect(shouldFallBack(new SarvamError('bad request', 400))).toBe(false);
+        expect(shouldFallBack(new SarvamError('aborted'))).toBe(false);
+        expect(shouldFallBack(new RouterBudgetError('daily_cap', 'coach'))).toBe(false);
+    });
+
+    it('sends every call to the fallback on the fallback route', async () => {
+        registerFallback(fake);
+        process.env.AI_ROUTE = 'fallback';
+        const sarvam = jest.fn(async () => 'sarvam');
+        await expect(routed('chat', sarvam, async (f) => f.name)).resolves.toBe('fake');
+        expect(sarvam).not.toHaveBeenCalled();
+    });
+
+    it('tries Sarvam first on the sarvam route and falls back on a provider error', async () => {
+        registerFallback(fake);
+        process.env.AI_ROUTE = 'sarvam';
+        await expect(routed('chat', async () => 'sarvam', async () => 'fake')).resolves.toBe('sarvam');
+        await expect(
+            routed('chat', async () => { throw new SarvamError('no credits', 402); }, async (f) => f.name),
+        ).resolves.toBe('fake');
+        await expect(
+            routed('chat', async () => { throw new RouterBudgetError('share', 'coach'); }, async (f) => f.name),
+        ).rejects.toBeInstanceOf(RouterBudgetError);
+        await expect(
+            routed('embed', async () => { throw new SarvamError('down', 503); }, async (f) => f.name),
+        ).rejects.toThrow('down');
+    });
+
+    it('uses Sarvam alone when no fallback is registered', async () => {
+        registerFallback(null);
+        process.env.AI_ROUTE = 'fallback';
+        await expect(routed('chat', async () => 'sarvam', async () => 'fake')).resolves.toBe('sarvam');
+    });
+
+    it('picks a default script per language', () => {
+        expect(defaultScript('hi-IN')).toBe('latin');
+        expect(defaultScript('mr-IN')).toBe('latin');
+        expect(defaultScript('ta-IN')).toBe('native');
+        expect(scriptFor('ta-IN', 'latin')).toBe('latin');
+        expect(scriptFor('hi-IN', 'bogus')).toBe('latin');
+        expect(mostlyLatin('Container ek box hai')).toBe(true);
+        expect(mostlyLatin('Container एक बॉक्स है जिसमें')).toBe(false);
+    });
+});
+
+describe('ledger providers', () => {
+    it('keeps each provider to its own cap', async () => {
+        const env = { SARVAM_DAILY_CAP_INR: '10', GOOGLE_DAILY_CAP_INR: '400' } as NodeJS.ProcessEnv;
+        const l = new RouterLedger(new RouterStore(), () => env);
+        await l.record('coach', 10, 'sarvam');
+        await expect(l.ensure('coach', 0, 'sarvam')).rejects.toBeInstanceOf(RouterBudgetError);
+        await expect(l.ensure('coach', 0, 'google')).resolves.toBeUndefined();
+        await l.record('coach', 400, 'google');
+        await expect(l.ensure('coach', 0, 'google')).rejects.toBeInstanceOf(RouterBudgetError);
+        expect((await l.totals('google')).total).toBe(400);
+        expect((await l.totals('sarvam')).total).toBe(10);
+    });
+
+    it('gives other providers one cap and no feature shares', () => {
+        expect(budgetFor('google', {}).capInr).toBe(400);
+        expect(budgetFor('google', { GOOGLE_DAILY_CAP_INR: '50' }).shares.voice).toBe(50);
+        expect(budgetFor('google', { GOOGLE_PAUSED: 'true' }).paused).toBe(true);
+        expect(budgetFor('sarvam', {}).capInr).toBe(60);
+    });
+});

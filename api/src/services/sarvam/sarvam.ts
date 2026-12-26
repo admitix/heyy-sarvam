@@ -13,6 +13,9 @@
  * Every call names the feature it is for and goes through the rupee ledger (budget.ts): it is refused before it is
  * sent when the day's cap or the feature's share is used up, and its cost is recorded after it succeeds.
  *
+ * Every public function here goes through the AI router (services/ai/router.ts): with AI_ROUTE=fallback the
+ * registered fallback provider answers instead, and with AI_ROUTE=sarvam it answers when Sarvam fails.
+ *
  * The key is read from SARVAM_API_KEY (never logged). Requests retry on network errors, 429 and 5xx with backoff;
  * 402 (no credits) and other 4xx fail at once.
  */
@@ -28,6 +31,12 @@ import {
     translateInr,
     ttsInr,
 } from './budget';
+import { createContextLogger } from '../../logger/winston.logger';
+import { routed, scriptFor, type Script, type Tier } from '../ai/router';
+
+const log = createContextLogger('Sarvam');
+/** Requests sent to api.sarvam.ai by this process (each logged at debug level as "sarvam request"). */
+export let sarvamRequests = 0;
 
 export const SARVAM_BASE = 'https://api.sarvam.ai';
 
@@ -67,7 +76,7 @@ type PostOpts = {
  * The ledger is asked first (BudgetError when the budget is used up) and told the cost after a success.
  */
 async function post(path: string, body: unknown, o: PostOpts): Promise<any> {
-    await ledger.ensure(o.feature, o.estimateInr ?? 0);
+    await ledger.ensure(o.feature, o.estimateInr ?? 0, 'sarvam');
     const j = await send('POST', path, body, o);
     const inr = o.cost ? o.cost(j) : (o.estimateInr ?? 0);
     // The call already succeeded: a ledger write that fails must not lose its answer.
@@ -79,6 +88,8 @@ async function post(path: string, body: unknown, o: PostOpts): Promise<any> {
 const getJson = (path: string, o: Pick<PostOpts, 'signal' | 'attemptMs' | 'attempts' | 'what'>) => send('GET', path, undefined, o);
 
 async function send(method: 'GET' | 'POST', path: string, body: unknown, o: Pick<PostOpts, 'signal' | 'attemptMs' | 'attempts' | 'what'>): Promise<any> {
+    sarvamRequests++;
+    log.debug('sarvam request', { method, path, what: o.what });
     const attempts = Math.max(1, Math.min(6, o.attempts ?? 3));
     const attemptMs = o.attemptMs ?? 60_000;
     const multipart = typeof FormData !== 'undefined' && body instanceof FormData;
@@ -144,6 +155,8 @@ export function effortOf(effort?: string): Effort | undefined {
 export type GenerateOpts = {
     /** The ledger feature this call is billed to. */
     feature: Feature;
+    /** The model size a fallback provider uses for this call (default 'fast'); Sarvam uses `model`. */
+    tier?: Tier;
     model?: string;
     system?: string;
     /** Either one user turn, or a conversation. */
@@ -185,6 +198,19 @@ const usageOf = (j: any): LlmUsage => ({
 });
 
 export async function llmGenerate(
+    o: GenerateOpts,
+): Promise<{ text: string; usage: LlmUsage; model: string; finishReason: string }> {
+    return routed(
+        'chat',
+        () => sarvamGenerate(o),
+        (f) => {
+            const { model: _model, ...rest } = o;
+            return f.chat({ ...rest, tier: o.tier ?? 'fast' });
+        },
+    );
+}
+
+async function sarvamGenerate(
     o: GenerateOpts,
 ): Promise<{ text: string; usage: LlmUsage; model: string; finishReason: string }> {
     const model = o.model || CHAT_MODEL();
@@ -276,6 +302,10 @@ export const EMBED_DIMS = 768;
 
 /** One vector for comparing texts by meaning (unit length, so the dot product is the cosine similarity). */
 export async function embedText(text: string, feature: Feature, signal?: AbortSignal): Promise<{ vector: number[]; tokens: number }> {
+    return routed('embed', () => sarvamEmbed(text, feature, signal), (f) => f.embed(text, { feature, signal }));
+}
+
+async function sarvamEmbed(text: string, feature: Feature, signal?: AbortSignal): Promise<{ vector: number[]; tokens: number }> {
     const j = await post(
         '/v2/embeddings',
         { model: EMBED_MODEL(), input: [`task: sentence similarity | query: ${text.slice(0, 6000)}`] },
@@ -337,12 +367,23 @@ export async function speak(
     feature: Feature,
     signal?: AbortSignal,
 ): Promise<{ mp3: Buffer; chars: number }> {
+    return routed(
+        'speak',
+        () => sarvamSpeak(text, language, feature, signal),
+        async (f) => {
+            const r = await f.speak(text, language, { feature, signal });
+            return { mp3: r.mp3, chars: r.chars };
+        },
+    );
+}
+
+async function sarvamSpeak(text: string, language: string, feature: Feature, signal?: AbortSignal): Promise<{ mp3: Buffer; chars: number }> {
     const lang = languageOf(language);
     const parts: Buffer[] = [];
     let chars = 0;
     const pieces = speechChunks(text);
     // Priced by length: the whole text is checked before the first piece is sent.
-    await ledger.ensure(feature, ttsInr(lang.tts, pieces.reduce((n, x) => n + x.length, 0)));
+    await ledger.ensure(feature, ttsInr(lang.tts, pieces.reduce((n, x) => n + x.length, 0)), 'sarvam');
     for (const piece of pieces) {
         const j = await post(
             '/text-to-speech',
@@ -379,6 +420,26 @@ export async function transcribe(
     audio: Buffer,
     o: { mimeType?: string; language?: string; signal?: AbortSignal; feature: Feature; seconds?: number },
 ): Promise<{ text: string; language: string | null; confidence: number }> {
+    return routed(
+        'transcribe',
+        () => sarvamTranscribe(audio, o),
+        async (f) => {
+            const r = await f.transcribe(audio, {
+                mimeType: o.mimeType || 'audio/webm',
+                language: o.language && isLanguage(o.language) ? o.language : undefined,
+                feature: o.feature,
+                signal: o.signal,
+                seconds: o.seconds,
+            });
+            return { text: r.text, language: r.language, confidence: r.confidence };
+        },
+    );
+}
+
+async function sarvamTranscribe(
+    audio: Buffer,
+    o: { mimeType?: string; language?: string; signal?: AbortSignal; feature: Feature; seconds?: number },
+): Promise<{ text: string; language: string | null; confidence: number }> {
     const j = await post(
         '/speech-to-text',
         audioForm(audio, o.mimeType || 'audio/webm', {
@@ -404,6 +465,16 @@ export async function wordsOf(
     signal?: AbortSignal,
     seconds?: number,
 ): Promise<HeardWord[]> {
+    return routed(
+        'words',
+        () => sarvamWordsOf(mp3, language, feature, signal, seconds),
+        async (f) =>
+            (await f.transcribe(mp3, { mimeType: 'audio/mpeg', language: isLanguage(language) ? language : undefined, feature, signal, seconds, words: true }))
+                .words,
+    );
+}
+
+async function sarvamWordsOf(mp3: Buffer, language: string, feature: Feature, signal?: AbortSignal, seconds?: number): Promise<HeardWord[]> {
     const j = await post(
         '/speech-to-text',
         audioForm(mp3, 'audio/mpeg', {
@@ -426,8 +497,11 @@ export async function wordsOf(
 
 /* ── Sarvam Translate ───────────────────────────────────────────────── */
 
-export const TRANSLATE_MODEL = () => process.env.SARVAM_TRANSLATE_MODEL || 'sarvam-translate:v1';
+/** Mayura is the Sarvam Translate model with the code-mixed mode and romanised output. */
+export const TRANSLATE_MODEL = () => process.env.SARVAM_TRANSLATE_MODEL || 'mayura:v1';
 const TRANSLATE_CHUNK = 1800;
+/** Mayura takes up to 1,000 characters per request, sarvam-translate:v1 up to 2,000. */
+const chunkFor = (model: string) => (model.startsWith('mayura') ? 900 : TRANSLATE_CHUNK);
 
 /** Splits on blank lines, then lines, so Markdown structure survives translation piece by piece. */
 export function translateChunks(text: string, size = TRANSLATE_CHUNK): string[] {
@@ -452,25 +526,53 @@ export function translateChunks(text: string, size = TRANSLATE_CHUNK): string[] 
     return out;
 }
 
-/** Text in another language. English to English (or an empty text) is returned unchanged. */
+/**
+ * Text in another language, code-mixed: everyday words and sentence glue in the target language, technical and
+ * uncommon words in English, in the learner's script (`script`, default by language: see router.ts scriptFor).
+ * Sarvam: Mayura's 'code-mixed' mode, romanised output for 'latin'. English to English (or an empty text) is
+ * returned unchanged.
+ */
 export async function translate(
     text: string,
     target: string,
-    o: { source?: string; signal?: AbortSignal; feature: Feature },
+    o: { source?: string; signal?: AbortSignal; feature: Feature; script?: Script },
 ): Promise<string> {
     const source = o.source || 'en-IN';
     if (!text.trim() || target === source || !isLanguage(target)) return text;
+    const script = scriptFor(target, o.script);
+    return routed(
+        'translate',
+        () => sarvamTranslate(text, target, source, script, o),
+        (f) => f.translate(text, target, { source, script, feature: o.feature, signal: o.signal }),
+    );
+}
+
+async function sarvamTranslate(
+    text: string,
+    target: string,
+    source: string,
+    script: Script,
+    o: { signal?: AbortSignal; feature: Feature },
+): Promise<string> {
+    const model = TRANSLATE_MODEL();
+    const mayura = model.startsWith('mayura');
     // Priced by length: the whole text is checked before the first piece is sent.
-    await ledger.ensure(o.feature, translateInr(text.length));
+    await ledger.ensure(o.feature, translateInr(text.length), 'sarvam');
     const out: string[] = [];
-    for (const piece of translateChunks(text)) {
+    for (const piece of translateChunks(text, chunkFor(model))) {
         if (!piece.trim()) {
             out.push(piece);
             continue;
         }
         const j = await post(
             '/translate',
-            { input: piece, source_language_code: source, target_language_code: target, model: TRANSLATE_MODEL() },
+            {
+                input: piece,
+                source_language_code: source,
+                target_language_code: target,
+                model,
+                ...(mayura ? { mode: 'code-mixed', ...(script === 'latin' ? { output_script: 'roman' } : {}) } : {}),
+            },
             { signal: o.signal, attemptMs: 45_000, what: 'Sarvam Translate', feature: o.feature, estimateInr: translateInr(piece.length) },
         );
         out.push(String(j?.translated_text ?? piece));
@@ -494,6 +596,15 @@ export type PrismAnswer =
  * (POST /v2/systemone). Nothing is generated: billed on input tokens only.
  */
 export async function decide(
+    state: string | Record<string, unknown>,
+    questions: Record<string, PrismQuestion>,
+    feature: Feature,
+    signal?: AbortSignal,
+): Promise<{ answers: Record<string, PrismAnswer>; tokens: number; model: string }> {
+    return routed('decide', () => sarvamDecide(state, questions, feature, signal), (f) => f.decide(state, questions, { feature, signal }));
+}
+
+async function sarvamDecide(
     state: string | Record<string, unknown>,
     questions: Record<string, PrismQuestion>,
     feature: Feature,
@@ -531,6 +642,17 @@ export async function dictateClip(
     audio: Buffer,
     o: { mimeType: string; language?: string; context?: string; feature: Feature; signal?: AbortSignal },
 ): Promise<{ text: string; language: string | null; seconds: number; degraded: string | null }> {
+    return routed(
+        'dictate',
+        () => sarvamDictate(audio, o),
+        async (f) => ({ ...(await f.dictate(audio, o)), degraded: null }),
+    );
+}
+
+async function sarvamDictate(
+    audio: Buffer,
+    o: { mimeType: string; language?: string; context?: string; feature: Feature; signal?: AbortSignal },
+): Promise<{ text: string; language: string | null; seconds: number; degraded: string | null }> {
     const form = audioForm(audio, o.mimeType, {
         language_code: o.language && isLanguage(o.language) ? o.language : 'auto',
         style: JSON.stringify({ preset: 'clean' }),
@@ -565,6 +687,17 @@ const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * Billed per page; the estimate for `pages` is checked and recorded when the job is submitted.
  */
 export async function parseDocument(
+    file: Buffer,
+    o: { filename: string; mimeType: string; pages: number; language?: string; feature: Feature; signal?: AbortSignal; waitMs?: number },
+): Promise<{ text: string; pages: number }> {
+    return routed(
+        'parse',
+        () => sarvamParse(file, o),
+        (f) => f.parseDocument(file, { mimeType: o.mimeType, pages: o.pages, feature: o.feature, signal: o.signal }),
+    );
+}
+
+async function sarvamParse(
     file: Buffer,
     o: { filename: string; mimeType: string; pages: number; language?: string; feature: Feature; signal?: AbortSignal; waitMs?: number },
 ): Promise<{ text: string; pages: number }> {
