@@ -421,10 +421,10 @@ describe('goal profile', () => {
     const answers = { do: '  pass my   python interview ', by: 'by 15 March', why: 'x'.repeat(300), know: 2 as const, minutes: 10 as const, slot: 'evening' as const, context: 'I run a shop' };
 
     it('takes the learner words as given and the model only for outcome and date', () => {
-        const p = heardProfile(answers, { outcome: 'Pass a Python interview', deadline: '2027-03-15' }, 'mr-IN', '2026-12-27');
-        expect(p).toMatchObject({ outcome: 'Pass a Python interview', deadline: '2027-03-15', deadlineText: 'by 15 March', level: 2, minutesPerDay: 10, slot: 'evening', context: 'I run a shop', language: 'mr-IN' });
+        const p = heardProfile(answers, { outcome: 'Python interview pass karne ke liye coding seekhna', deadline: '2027-03-15' }, 'mr-IN', '2026-12-27');
+        expect(p).toMatchObject({ outcome: 'Pass my python interview', deadline: '2027-03-15', deadlineText: 'by 15 March', level: 2, minutesPerDay: 10, slot: 'evening', context: 'I run a shop', language: 'mr-IN' });
         expect(p.why).toHaveLength(140);
-        expect(heardProfile(answers, { outcome: '', deadline: 'soon' }, 'en-IN', '2026-12-27')).toMatchObject({ outcome: 'pass my python interview', deadline: null });
+        expect(heardProfile(answers, { outcome: '', deadline: 'soon' }, 'en-IN', '2026-12-27')).toMatchObject({ outcome: 'Pass my python interview', deadline: null });
     });
 
     it('an edited profile with a past or impossible deadline keeps no date', () => {

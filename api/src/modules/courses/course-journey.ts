@@ -412,10 +412,19 @@ export function withAudio(
     });
 }
 
-/** The interview's answers and the lite model's reading of them as a goal profile. */
+/** The learner's goal exactly as they said it, with only the first letter capitalised and a closing full stop dropped. */
+export function ownWords(raw: unknown): string {
+    const t = clean(raw, 140).replace(/[.\u0964]+$/u, '').trim();
+    return t ? t.charAt(0).toLocaleUpperCase() + t.slice(1) : '';
+}
+
+/**
+ * The interview's answers as a goal profile. The goal stays in the learner's own words (the model never rewrites it,
+ * adds the course topic or changes its language); the lite model only turns "by when" into a date.
+ */
 export function heardProfile(a: GoalAnswersDto, ai: { outcome?: unknown; deadline?: unknown }, language: string, today: string): GoalProfile {
     return {
-        outcome: clean(ai?.outcome, 140) || clean(a.do, 140),
+        outcome: ownWords(a.do),
         deadline: goodDeadline(ai?.deadline, today),
         deadlineText: clean(a.by, 140),
         why: clean(a.why, 140),
