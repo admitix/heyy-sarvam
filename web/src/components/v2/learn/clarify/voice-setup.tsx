@@ -339,7 +339,7 @@ export function VoiceSetupOffer({ signedIn }: { signedIn: boolean }) {
   return (
     <div className="mt-6 rounded-[var(--lv2-r-md)] border-2 border-dashed border-[var(--lv2-line-strong)] bg-[var(--lv2-card)] p-5">
       <div className="flex items-start gap-4">
-        <span className="grid size-10 shrink-0 place-items-center rounded-full bg-[var(--lv2-ink)] text-[var(--lv2-volt)]">
+        <span className="grid size-10 shrink-0 place-items-center rounded-full bg-[var(--lv2-ink)] lv2-inv-accent">
           {state === "done" ? <Check size={18} aria-hidden /> : <Mic size={18} aria-hidden />}
         </span>
         <div className="min-w-0">

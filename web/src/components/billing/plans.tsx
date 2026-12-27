@@ -18,8 +18,8 @@ const PRO_POINTS = [
 ];
 
 /**
- * heyy.coach plans: no account, a free account and Pro (monthly or yearly), with a billing-period toggle and a
- * USD/INR switch. Prices from src/lib/billing/types.ts.
+ * heyy.coach plans: Free (lesson 1 with no account, the rest of week 1 with a free account) and Pro (monthly or
+ * yearly), with a billing-period toggle and a USD/INR switch. Prices from src/lib/billing/types.ts.
  */
 export function HeyyPlans({ initialCurrency }: { initialCurrency?: Currency | null }) {
   const [yearly, setYearly] = useState(true);
@@ -56,27 +56,20 @@ export function HeyyPlans({ initialCurrency }: { initialCurrency?: Currency | nu
         />
       </div>
 
-      <div className="mt-10 grid gap-5 lg:grid-cols-3">
+      <div className="mx-auto mt-10 grid max-w-4xl gap-5 md:grid-cols-2 md:items-stretch">
         <Plan
-          name="No account"
-          price={money(0, currency)}
-          cadence=""
-          blurb="Try any course before you sign up."
-          cta={{ href: "/courses", label: "Browse courses" }}
-          items={["Lesson 1 of every course", "The voice tutor on lesson 1", "In 11 languages"]}
-        />
-        <Plan
-          name="Free account"
+          name="Free"
           price={money(0, currency)}
           cadence="forever"
-          blurb="Start a subject properly. We do not ask for a card."
+          note="No card. We checked twice."
+          blurb="Try lesson 1 now. Sign up when you want the rest of week 1."
           cta={{ href: "/signup?redirect=%2F%23ask", label: "Create a free account" }}
           items={[
-            "Ask for a course on any subject",
-            "All of week 1 of every course",
-            "Hey Coach for your doubts",
-            "Graded practice for week 1",
-            "Your progress on every device",
+            "Lesson 1 of every course, no sign-up",
+            "All of week 1 with a free account",
+            "Voice tutor and Hey Coach for your doubts",
+            "Graded practice",
+            "Ask for new courses",
           ]}
         />
         <Plan
@@ -159,28 +152,28 @@ function Plan({
       className={cn(
         "relative flex flex-col rounded-[28px] border p-7",
         featured
-          ? "border-2 border-[var(--lv2-ink)] bg-[var(--lv2-ink)] text-[var(--lv2-paper)] shadow-[var(--lv2-elev-stamp)] lg:-translate-y-3"
+          ? "border-2 border-[var(--lv2-ink)] bg-[var(--lv2-ink)] text-[var(--lv2-paper)] lv2-inv-stamp md:-translate-y-3"
           : "border-[var(--lv2-line)] bg-[var(--lv2-card)]",
       )}
     >
       {featured && (
-        <span className="lv2-mono absolute -top-3 left-7 rounded-full bg-[var(--lv2-volt)] px-3 py-1 text-[11px] uppercase tracking-wide text-[var(--lv2-ink)]">
+        <span className="lv2-mono lv2-inv-badge absolute -top-3 left-7 rounded-full px-3 py-1 text-[11px] uppercase tracking-wide">
           Full course
         </span>
       )}
-      <p className={cn("lv2-mono text-[12px] uppercase tracking-[0.12em]", featured ? "text-[var(--lv2-volt)]" : "text-[var(--lv2-muted)]")}>{name}</p>
+      <p className={cn("lv2-mono text-[12px] uppercase tracking-[0.12em]", featured ? "lv2-inv-accent" : "text-[var(--lv2-muted)]")}>{name}</p>
       <p className="mt-3 flex items-baseline gap-2">
         <m.span key={price} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="text-[44px] font-semibold tracking-[-0.03em]">
           {price}
         </m.span>
-        {cadence && <span className={featured ? "text-white/60" : "text-[var(--lv2-muted)]"}>{cadence}</span>}
+        {cadence && <span className={featured ? "lv2-inv-soft" : "text-[var(--lv2-muted)]"}>{cadence}</span>}
       </p>
-      <p className={cn("min-h-5 text-[13px]", featured ? "text-white/60" : "text-[var(--lv2-muted)]")}>{note ?? "\u00a0"}</p>
-      <p className={cn("mt-3 text-[15px]", featured ? "text-white/85" : "text-[var(--lv2-ink-2)]")}>{blurb}</p>
+      <p className={cn("min-h-5 text-[13px]", featured ? "lv2-inv-soft" : "text-[var(--lv2-muted)]")}>{note ?? "\u00a0"}</p>
+      <p className={cn("mt-3 text-[15px]", featured ? "lv2-inv-soft" : "text-[var(--lv2-ink-2)]")}>{blurb}</p>
       <ul className="mt-6 flex-1 space-y-2.5">
         {items.map((x) => (
           <li key={x} className="flex gap-2.5 text-[15px]">
-            <Check aria-hidden size={18} className={cn("mt-0.5 shrink-0", featured ? "text-[var(--lv2-volt)]" : "text-[var(--lv2-moss)]")} />
+            <Check aria-hidden size={18} className={cn("mt-0.5 shrink-0", featured ? "lv2-inv-accent" : "lv2-ok")} />
             {x}
           </li>
         ))}
@@ -190,7 +183,7 @@ function Plan({
         className={cn(
           "mt-8 inline-flex h-12 items-center justify-center rounded-[14px] font-semibold transition",
           featured
-            ? "bg-[var(--lv2-volt)] text-[var(--lv2-ink)] hover:brightness-95"
+            ? "lv2-inv-cta hover:brightness-95"
             : "border-2 border-[var(--lv2-ink)] text-[var(--lv2-ink)] hover:bg-[var(--lv2-paper)]",
         )}
       >
@@ -201,21 +194,21 @@ function Plan({
 }
 
 type Cell = boolean | string;
-const ROWS: { label: string; anon: Cell; free: Cell; pro: Cell }[] = [
-  { label: "Lesson 1 of every course", anon: true, free: true, pro: true },
-  { label: "The rest of week 1", anon: false, free: true, pro: true },
-  { label: "Weeks 2 onward, to advanced", anon: false, free: false, pro: true },
-  { label: "Ask for a new course", anon: false, free: true, pro: true },
-  { label: "Voice tutor", anon: "Lesson 1", free: "Week 1", pro: "Every week" },
-  { label: "Hey Coach", anon: false, free: "Week 1", pro: "Every week" },
-  { label: "Graded practice", anon: false, free: "Week 1", pro: "Every week" },
-  { label: "11 Indian languages", anon: true, free: true, pro: true },
+const ROWS: { label: string; free: Cell; pro: Cell }[] = [
+  { label: "Lesson 1 of every course, without an account", free: true, pro: true },
+  { label: "The rest of week 1", free: "Free account", pro: true },
+  { label: "Weeks 2 onward, to advanced", free: false, pro: true },
+  { label: "Ask for a new course", free: "Free account", pro: true },
+  { label: "Voice tutor", free: "Week 1", pro: "Every week" },
+  { label: "Hey Coach", free: "Week 1", pro: "Every week" },
+  { label: "Graded practice", free: "Week 1", pro: "Every week" },
+  { label: "11 Indian languages", free: true, pro: true },
 ];
 
 export function CompareTable() {
   const cell = (v: Cell) =>
     v === true ? (
-      <Check aria-label="Included" size={18} className="mx-auto text-[var(--lv2-moss)]" />
+      <Check aria-label="Included" size={18} className="lv2-ok mx-auto" />
     ) : v === false ? (
       <Minus aria-label="Not included" size={18} className="mx-auto text-[var(--lv2-muted)]" />
     ) : (
@@ -223,17 +216,14 @@ export function CompareTable() {
     );
   return (
     <div className="overflow-x-auto rounded-[22px] border border-[var(--lv2-line)] bg-[var(--lv2-card)]">
-      <table className="w-full min-w-[560px] text-left">
+      <table className="w-full min-w-[440px] text-left">
         <thead>
           <tr className="border-b border-[var(--lv2-line)]">
             <th scope="col" className="px-5 py-4 text-[14px] font-semibold text-[var(--lv2-muted)]">
               What you get
             </th>
             <th scope="col" className="px-5 py-4 text-center text-[14px] font-semibold">
-              No account
-            </th>
-            <th scope="col" className="px-5 py-4 text-center text-[14px] font-semibold">
-              Free account
+              Free
             </th>
             <th scope="col" className="px-5 py-4 text-center text-[14px] font-semibold">
               Pro
@@ -246,7 +236,6 @@ export function CompareTable() {
               <th scope="row" className="px-5 py-3.5 text-[15px] font-medium text-[var(--lv2-ink)]">
                 {r.label}
               </th>
-              <td className="px-5 py-3.5 text-center text-[var(--lv2-ink-2)]">{cell(r.anon)}</td>
               <td className="px-5 py-3.5 text-center text-[var(--lv2-ink-2)]">{cell(r.free)}</td>
               <td className="px-5 py-3.5 text-center text-[var(--lv2-ink-2)]">{cell(r.pro)}</td>
             </tr>

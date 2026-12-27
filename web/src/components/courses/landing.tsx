@@ -185,7 +185,7 @@ export function HowItWorks() {
                 active === i ? "bg-[var(--lv2-ink)] text-[var(--lv2-paper)]" : "text-[var(--lv2-ink-2)] hover:bg-[var(--lv2-paper-2)]",
               )}
             >
-              <span className={cn("lv2-mono text-[11px]", active === i ? "text-[var(--lv2-volt)]" : "text-[var(--lv2-muted)]")}>0{i + 1}</span>
+              <span className={cn("lv2-mono text-[11px]", active === i ? "lv2-inv-accent" : "text-[var(--lv2-muted)]")}>0{i + 1}</span>
               {s.tab}
             </button>
           ))}

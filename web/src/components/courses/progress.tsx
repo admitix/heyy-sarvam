@@ -183,7 +183,7 @@ export function BuildPill({ slug, week, current }: { slug: string; week: number;
             exit={{ opacity: 0, y: -12 }}
             className="pointer-events-auto inline-flex items-center gap-3 rounded-full bg-[var(--lv2-ink)] py-2 pl-2 pr-4 text-[13px] text-[var(--lv2-paper)] shadow-xl"
           >
-            <span className="grid h-7 w-7 place-items-center rounded-full bg-[var(--lv2-volt)] text-[var(--lv2-ink)]">
+            <span className="grid h-7 w-7 place-items-center rounded-full bg-[var(--lv2-volt)] text-[var(--lv2-on-pop)]">
               <PenLine aria-hidden size={14} className="heyy-scribble" />
             </span>
             <span>

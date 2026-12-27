@@ -523,7 +523,7 @@ function MapNode({ r, off }: { r: Row; off: number }) {
     <>
       <span data-pop className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ left: `${x}%` }}>
         {current && (
-          <span data-bob aria-hidden className="lv2-mono absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-[var(--lv2-ink)] px-2.5 py-1 text-[11px] uppercase text-[var(--lv2-volt)] after:absolute after:left-1/2 after:top-full after:-translate-x-1/2 after:border-[5px] after:border-transparent after:border-t-[var(--lv2-ink)]">
+          <span data-bob aria-hidden className="lv2-mono absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-[var(--lv2-ink)] px-2.5 py-1 text-[11px] uppercase lv2-inv-accent after:absolute after:left-1/2 after:top-full after:-translate-x-1/2 after:border-[5px] after:border-transparent after:border-t-[var(--lv2-ink)]">
             Start here
           </span>
         )}

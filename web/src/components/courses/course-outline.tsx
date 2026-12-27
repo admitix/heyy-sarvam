@@ -78,7 +78,7 @@ export function CourseOutline({ initial, fresh, lang }: { initial: CourseDetail;
               className="relative w-full max-w-md overflow-hidden rounded-[30px] border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] p-8 text-center shadow-[var(--lv2-elev-stamp)]"
             >
               <Burst />
-              <m.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ delay: 0.15, type: "spring", stiffness: 300, damping: 14 }} className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-[var(--lv2-volt)] text-[var(--lv2-ink)]">
+              <m.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ delay: 0.15, type: "spring", stiffness: 300, damping: 14 }} className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-[var(--lv2-volt)] text-[var(--lv2-on-pop)]">
                 <Play aria-hidden size={26} />
               </m.span>
               <p className="lv2-mono mt-5 text-[11px] uppercase tracking-[0.14em] text-[var(--lv2-ember)]">Lesson 1 is ready</p>
@@ -187,7 +187,7 @@ function BuildTracker({ c, fresh, done }: { c: CourseDetail; fresh?: boolean; do
           const state = i < station ? "done" : i === station && !failed ? "now" : "todo";
           return (
             <li key={s.key} className={cn("flex items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition", state === "done" ? "bg-[rgb(var(--lv2-volt-rgb)/0.16)] text-[var(--lv2-volt)]" : state === "now" ? "bg-[rgb(var(--lv2-paper-rgb)/0.1)] text-[var(--lv2-paper)]" : "text-[rgb(var(--lv2-paper-rgb)/0.45)]")}>
-              <span className={cn("grid h-5 w-5 place-items-center rounded-full border", state === "done" ? "border-[var(--lv2-volt)] bg-[var(--lv2-volt)] text-[var(--lv2-ink)]" : "border-current")}>
+              <span className={cn("grid h-5 w-5 place-items-center rounded-full border", state === "done" ? "border-[var(--lv2-volt)] bg-[var(--lv2-volt)] text-[var(--lv2-on-pop)]" : "border-current")}>
                 {state === "done" ? <Check aria-hidden size={12} strokeWidth={3} /> : state === "now" ? <span className="heyy-pulse h-1.5 w-1.5 rounded-full bg-current" /> : null}
               </span>
               {s.label}
@@ -247,7 +247,7 @@ function CurriculumPath({ weeks, current }: { weeks: CourseWeek[]; current: numb
               className={cn(
                 "lv2-mono grid h-8 w-8 place-items-center rounded-full border-2 text-[11px] font-semibold",
                 w.status === "ready"
-                  ? "border-[var(--lv2-volt)] bg-[var(--lv2-volt)] text-[var(--lv2-ink)]"
+                  ? "border-[var(--lv2-volt)] bg-[var(--lv2-volt)] text-[var(--lv2-on-pop)]"
                   : w.n === current
                     ? "heyy-node-pulse border-[var(--lv2-volt)] bg-[var(--lv2-ink)] text-[var(--lv2-volt)]"
                     : "border-white/25 bg-[var(--lv2-ink)] text-white/60",
@@ -284,7 +284,7 @@ function BuildCard({ c, week, l, phase }: { c: CourseDetail; week: number; l: Co
       )}
     >
       {(phase === "writing" || phase === "revising") && <div aria-hidden className="heyy-shimmer absolute inset-0" />}
-      <span className={cn("lv2-mono relative grid h-8 w-8 shrink-0 place-items-center rounded-xl text-[12px]", phase === "ready" ? "bg-[var(--lv2-volt)] text-[var(--lv2-ink)]" : "bg-[rgb(var(--lv2-paper-rgb)/0.1)]")}>
+      <span className={cn("lv2-mono relative grid h-8 w-8 shrink-0 place-items-center rounded-xl text-[12px]", phase === "ready" ? "bg-[var(--lv2-volt)] text-[var(--lv2-on-pop)]" : "bg-[rgb(var(--lv2-paper-rgb)/0.1)]")}>
         {phase === "ready" ? <Check aria-hidden size={15} strokeWidth={3} /> : phase === "reviewing" ? <Search aria-hidden size={14} className="heyy-wobble" /> : phase === "writing" || phase === "revising" ? <PenLine aria-hidden size={14} className="heyy-scribble" /> : String(l.n).padStart(2, "0")}
       </span>
       <span className="relative min-w-0">

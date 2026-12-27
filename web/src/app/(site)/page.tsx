@@ -52,8 +52,12 @@ const SAMPLES: Record<Lang, string> = {
 const LESSON_PARTS = ["Short version", "Mental model", "Concepts", "Worked example", "Real-world use", "Common mistakes", "Exercise", "Self-check"];
 
 const PLANS = [
-  { name: "No account", price: "₹0", items: ["Lesson 1 of every course", "The voice tutor"], note: "Try before you trust us." },
-  { name: "Free account", price: "₹0", items: ["Week 1 of every course", "Hey Coach for your doubts", "Graded practice", "Ask for new courses"], note: "No card. We checked twice." },
+  {
+    name: "Free",
+    price: "₹0",
+    items: ["Lesson 1 of every course, no sign-up", "All of week 1 with a free account", "Voice tutor and Hey Coach for your doubts", "Graded practice", "Ask for new courses"],
+    note: "No card. We checked twice.",
+  },
   { name: "Pro · monthly or yearly", price: "Pro", items: ["Every week of every course", "Beginner to advanced", "Tutor, Hey Coach and practice in all of it"], note: "For people who finish things.", pro: true },
 ];
 
@@ -146,7 +150,7 @@ export default async function Home() {
 
           {/* ── A real lesson ── */}
           <section aria-labelledby="lesson-title" className="px-2 py-6 sm:px-4">
-            <div className="relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] 2xl:max-w-[1600px] bg-[#0a0a08] px-5 py-16 text-[#f3f0e4] sm:rounded-[36px] sm:px-10 lg:px-14 lg:py-24">
+            <div className="relative mx-auto max-w-[1400px] overflow-hidden rounded-[28px] 2xl:max-w-[1600px] border border-[var(--lv2-hero-edge)] bg-[#0a0a08] px-5 py-16 text-[#f3f0e4] sm:rounded-[36px] sm:px-10 lg:px-14 lg:py-24">
               <div aria-hidden className="heyy-grid-dark absolute inset-0" />
               <div className="relative grid items-center gap-14 lg:grid-cols-2">
                 <div data-reveal>
@@ -272,24 +276,24 @@ export default async function Home() {
                 See prices <ArrowRight aria-hidden size={16} />
               </Link>
             </div>
-            <ul className="mt-10 grid gap-5 md:grid-cols-3">
+            <ul className="mt-10 grid gap-5 md:grid-cols-2">
               {PLANS.map((p) => (
                 <li
                   key={p.name}
                   data-reveal
-                  className={`flex flex-col rounded-[24px] p-7 ${p.pro ? "bg-[var(--lv2-ink)] text-[var(--lv2-paper)]" : "border border-[var(--lv2-line)] bg-[var(--lv2-card)] text-[var(--lv2-ink)]"}`}
+                  className={`flex flex-col rounded-[24px] p-7 ${p.pro ? "lv2-inv-stamp border-2 border-[var(--lv2-ink)] bg-[var(--lv2-ink)] text-[var(--lv2-paper)]" : "border border-[var(--lv2-line)] bg-[var(--lv2-card)] text-[var(--lv2-ink)]"}`}
                 >
-                  <p className={`lv2-mono text-[11px] uppercase tracking-[0.1em] ${p.pro ? "text-[var(--lv2-volt)]" : "text-[var(--lv2-muted)]"}`}>{p.name}</p>
+                  <p className={`lv2-mono text-[11px] uppercase tracking-[0.1em] ${p.pro ? "lv2-inv-accent" : "text-[var(--lv2-muted)]"}`}>{p.name}</p>
                   <p className="heyy-display mt-3 text-[44px] leading-none">{p.price}</p>
                   <ul className="mt-6 space-y-2.5 text-[15px]">
                     {p.items.map((it) => (
                       <li key={it} className="flex gap-2.5">
-                        <Check aria-hidden size={17} className={`mt-0.5 shrink-0 ${p.pro ? "text-[var(--lv2-volt)]" : "text-[#3d7a17]"}`} />
+                        <Check aria-hidden size={17} className={`mt-0.5 shrink-0 ${p.pro ? "lv2-inv-accent" : "lv2-ok"}`} />
                         {it}
                       </li>
                     ))}
                   </ul>
-                  <p className={`mt-auto pt-8 text-[13px] italic ${p.pro ? "text-white/60" : "text-[var(--lv2-muted)]"}`}>{p.note}</p>
+                  <p className={`mt-auto pt-8 text-[13px] italic ${p.pro ? "lv2-inv-soft" : "text-[var(--lv2-muted)]"}`}>{p.note}</p>
                 </li>
               ))}
             </ul>

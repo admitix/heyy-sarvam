@@ -140,6 +140,69 @@ html[data-lv2-theme="dark"] .lv2 {
   --lv2-hero-glow: 0.6;
 }
 
+/* Surfaces that invert with the theme (background ink, text paper), such as the Pro cards. Light theme: a black
+ * card with lime accents. Dark theme: a cream card with dark text and ember accents, because lime on cream is
+ * unreadable. Contrast: accent 6:1 and soft text 8:1 in both themes. */
+.lv2 .lv2-inv-accent {
+  color: var(--lv2-volt);
+}
+
+.lv2 .lv2-inv-soft {
+  color: rgb(var(--lv2-paper-rgb) / 0.72);
+}
+
+.lv2 .lv2-inv-cta,
+.lv2 .lv2-inv-badge {
+  background: var(--lv2-volt);
+  color: var(--lv2-on-pop);
+}
+
+.lv2 .lv2-inv-stamp {
+  box-shadow: var(--lv2-elev-stamp);
+}
+
+html[data-lv2-theme="dark"] .lv2 .lv2-inv-accent {
+  color: #b02e08;
+}
+
+html[data-lv2-theme="dark"] .lv2 .lv2-inv-cta {
+  background: var(--lv2-paper);
+  color: var(--lv2-volt);
+}
+
+html[data-lv2-theme="dark"] .lv2 .lv2-inv-stamp {
+  box-shadow: 6px 6px 0 var(--lv2-ember);
+}
+
+/* "Included" ticks on plain surfaces: green on paper (5:1), lime on black. */
+.lv2 .lv2-ok {
+  color: #3d7a17;
+}
+
+html[data-lv2-theme="dark"] .lv2 .lv2-ok {
+  color: var(--lv2-volt);
+}
+
+/* Moss is near black in both themes (the console colour), so as a text or border colour it disappears on the
+ * dark page. There it means "correct / done", so it turns lime. */
+html[data-lv2-theme="dark"] .lv2 .text-\[var\(--lv2-moss\)\] {
+  color: var(--lv2-volt);
+}
+
+html[data-lv2-theme="dark"] .lv2 .border-\[var\(--lv2-moss\)\] {
+  border-color: var(--lv2-volt);
+}
+
+/* The "course is being written" console keeps its black surface with lime accents in the dark theme: its
+ * children read ink/paper, so the light values are restored inside it. The edge comes from line-strong. */
+html[data-lv2-theme="dark"] .lv2 .heyy-build {
+  --lv2-ink: #0a0a08;
+  --lv2-ink-rgb: 10 10 8;
+  --lv2-paper: #f3f0e4;
+  --lv2-paper-rgb: 243 240 228;
+  border-color: var(--lv2-line-strong);
+}
+
 @media (max-width: 639px) {
   .lv2 {
     --lv2-pad-card: 20px;
@@ -2182,10 +2245,12 @@ html[data-plan="pro"] .lv2-nonpro-only {
   initial-value: 0deg;
   inherits: false;
 }
+
 .lv2-orbit {
   position: relative;
   isolation: isolate;
 }
+
 .lv2-orbit::before {
   content: "";
   position: absolute;
@@ -2200,6 +2265,7 @@ html[data-plan="pro"] .lv2-nonpro-only {
       var(--lv2-line-strong) 360deg);
   animation: lv2-orbit 7s linear infinite;
 }
+
 .lv2-orbit::after {
   content: "";
   position: absolute;
@@ -2208,25 +2274,31 @@ html[data-plan="pro"] .lv2-nonpro-only {
   border-radius: inherit;
   background: var(--lv2-card);
 }
+
 @keyframes lv2-orbit {
   to {
     --lv2-orbit-angle: 360deg;
   }
 }
+
 /* FAQ: native <details>, the plus turns into a cross. */
 .lv2-faq summary {
   list-style: none;
   cursor: pointer;
 }
+
 .lv2-faq summary::-webkit-details-marker {
   display: none;
 }
+
 .lv2-faq .lv2-faq-plus {
   transition: transform var(--lv2-dur-base) var(--lv2-ease);
 }
+
 .lv2-faq[open] .lv2-faq-plus {
   transform: rotate(45deg);
 }
+
 .lv2-faq[open] .lv2-faq-a {
   animation: lv2-rise 0.45s var(--lv2-ease) both;
 }

@@ -38,7 +38,7 @@ const FAQ = [
 
 type Props = { searchParams: Promise<{ c?: string }> };
 
-/** heyy.coach pricing: three plans, a comparison, plain answers. The currency follows the visitor's choice (or ?c=). */
+/** heyy.coach pricing: two plans (Free and Pro), a comparison, plain answers. The currency follows the visitor's choice (or ?c=). */
 export default async function PricingPage({ searchParams }: Props) {
   const { c } = await searchParams;
   return (
@@ -65,10 +65,10 @@ export default async function PricingPage({ searchParams }: Props) {
           </div>
           <ul className="mt-10 flex flex-wrap justify-center gap-x-8 gap-y-3 text-[14px] text-[var(--lv2-ink-2)]">
             <li className="inline-flex items-center gap-2">
-              <ShieldCheck aria-hidden size={16} className="text-[var(--lv2-moss)]" /> Secure payment by Stripe
+              <ShieldCheck aria-hidden size={16} className="text-[var(--lv2-ink)]" /> Secure payment by Stripe
             </li>
             <li className="inline-flex items-center gap-2">
-              <RefreshCcw aria-hidden size={16} className="text-[var(--lv2-moss)]" /> Monthly plans cancel any time
+              <RefreshCcw aria-hidden size={16} className="text-[var(--lv2-ink)]" /> Monthly plans cancel any time
             </li>
           </ul>
         </section>

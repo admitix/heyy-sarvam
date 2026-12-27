@@ -94,7 +94,7 @@ export function PracticeRoom({ slug, week }: { slug: string; week: number }) {
             className={cn("relative isolate inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-semibold", tab === t.k ? "border-[var(--lv2-ink)] text-[var(--lv2-paper)]" : "border-[var(--lv2-line)] text-[var(--lv2-ink-2)]")}
           >
             {tab === t.k && <m.span layoutId="practice-tab" className="absolute inset-0 -z-10 rounded-full bg-[var(--lv2-ink)]" />}
-            <t.icon aria-hidden size={15} /> {t.label} {t.done && <Check aria-label="done" size={14} className={tab === t.k ? "text-[var(--lv2-volt)]" : "text-[var(--lv2-moss)]"} />}
+            <t.icon aria-hidden size={15} /> {t.label} {t.done && <Check aria-label="done" size={14} className={tab === t.k ? "lv2-inv-accent" : "lv2-ok"} />}
           </button>
         ))}
       </div>
