@@ -76,8 +76,8 @@ export class CourseGeneratorService implements OnModuleInit, OnApplicationShutdo
     }
 
     private async tick() {
-        // Practice has its own share of the budget; when it is used up, practice waits (nothing is lost).
-        if (!this.extra && (await ledger.allows('practice').catch(() => false)))
+        // Practice is course content (billed to 'courses'); when that budget is used up, practice waits (nothing is lost).
+        if (!this.extra && (await ledger.allows('courses').catch(() => false)))
             this.extra = this.extras()
                 .catch((err) => {
                     log.error('course extras failed', { err: String(err).slice(0, 300) });

@@ -1,12 +1,12 @@
 import { ArgumentsHost, Catch, Controller, DynamicModule, ExceptionFilter, Get, HttpException, HttpStatus, Module } from '@nestjs/common';
-import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { SkipThrottle, ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CoachClarifyModule } from './modules/coach_clarify/coach-clarify.module';
 import { CoursesModule } from './modules/courses/courses.module';
-import { AccessModule, SiteThrottlerGuard } from './modules/access/access.guard';
+import { AccessModule, PersonContextInterceptor, SiteThrottlerGuard } from './modules/access/access.guard';
 import { createContextLogger } from './logger/winston.logger';
 import { sarvamConfigured } from './services/sarvam/sarvam';
 import { BudgetError, SarvamLedgerStore } from './services/sarvam/budget';
@@ -117,6 +117,8 @@ export class HealthController {
         SarvamLedgerStore,
         { provide: APP_FILTER, useClass: CustomExceptionFilter },
         { provide: APP_GUARD, useClass: SiteThrottlerGuard },
+        // The person each request's Sarvam calls count toward (PERSON_SARVAM_CAP_INR); after the guards.
+        { provide: APP_INTERCEPTOR, useClass: PersonContextInterceptor },
     ],
 })
 export class AppModule {}

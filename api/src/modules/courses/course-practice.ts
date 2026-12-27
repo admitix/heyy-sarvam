@@ -101,7 +101,8 @@ export async function writePractice(
     const model = PRACTICE_MODEL();
     const prompt = prompts.practice.write(o);
     const r = await llmJson<any>({
-        feature: 'practice',
+        // Generated course content: billed to 'courses' (AI_FALLBACK_FEATURES routes it); grading stays 'practice'.
+        feature: 'courses',
         tier: 'fast',
         model,
         system: prompt.system,

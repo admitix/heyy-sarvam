@@ -415,3 +415,135 @@ describe('Sarvam Dubbing', () => {
         expect(readExports({ data: { exports: null } })).toEqual([]);
     });
 });
+/* ── Per-feature routes, per-person cap, 105B translation ───────────── */
+import { routeFor, primaryChain as routerChain } from '../ai/router';
+import { PERSON_CAP_MESSAGE, PersonCapError, asPerson } from './budget';
+import { translate as sarvamTranslateText } from './sarvam';
+import { prompts } from '../../prompts';
+describe('per-feature routes', () => {
+    const sarvamEnv = { AI_ROUTE: 'sarvam', AI_FALLBACK_FEATURES: ' courses, Extras ' } as NodeJS.ProcessEnv;
+    it('sends listed features to the fallback on the sarvam route only', () => {
+        expect(routeFor('chat', 'courses', sarvamEnv)).toBe('fallback');
+        expect(routeFor('decide', 'extras', sarvamEnv)).toBe('fallback');
+        expect(routeFor('chat', 'coach', sarvamEnv)).toBe('sarvam');
+        expect(routeFor('translate', 'translation', sarvamEnv)).toBe('sarvam');
+        expect(routeFor('chat', undefined, sarvamEnv)).toBe('sarvam');
+        expect(routeFor('chat', 'courses', { AI_ROUTE: 'sarvam' })).toBe('sarvam');
+        const fb = { AI_ROUTE: 'fallback', AI_FALLBACK_FEATURES: 'courses' } as NodeJS.ProcessEnv;
+        expect(routeFor('chat', 'courses', fb)).toBe('fallback');
+        expect(routeFor('speak', 'voice', fb)).toBe('fallback');
+    });
+    it('routes embeddings by AI_EMBED_ROUTE alone, defaulting to AI_ROUTE', () => {
+        expect(routeFor('embed', 'courses', { AI_ROUTE: 'sarvam', AI_FALLBACK_FEATURES: 'courses' })).toBe('sarvam');
+        expect(routeFor('embed', 'coach', { AI_ROUTE: 'sarvam', AI_EMBED_ROUTE: 'fallback' })).toBe('fallback');
+        expect(routeFor('embed', 'courses', { AI_ROUTE: 'fallback' })).toBe('fallback');
+        expect(routeFor('embed', 'courses', { AI_ROUTE: 'fallback', AI_EMBED_ROUTE: 'sarvam' })).toBe('sarvam');
+        expect(routeFor('embed', 'coach', { AI_ROUTE: 'sarvam', AI_EMBED_ROUTE: 'bogus' })).toBe('sarvam');
+    });
+    it('routes calls and ledger pre-checks by feature', async () => {
+        const saved = { ...process.env };
+        registerFallback({ name: 'fake', chain: ['google', 'azure'] } as unknown as AiFallback);
+        process.env.AI_ROUTE = 'sarvam';
+        process.env.AI_FALLBACK_FEATURES = 'courses';
+        try {
+            await expect(routed('chat', async () => 'sarvam', async (f) => f.name, 'courses')).resolves.toBe('fake');
+            await expect(routed('chat', async () => 'sarvam', async (f) => f.name, 'coach')).resolves.toBe('sarvam');
+            expect(routerChain(process.env, 'courses')).toEqual(['google', 'azure']);
+            expect(routerChain(process.env, 'voice')).toEqual(['sarvam']);
+            // Sarvam's courses share is used up, but courses are answered by Google: the pre-check passes.
+            const env = { ...process.env, SARVAM_SHARE_COURSES_INR: '0' } as NodeJS.ProcessEnv;
+            const l = new RouterLedger(new RouterStore(), () => env);
+            await expect(l.ensure('courses')).resolves.toBeUndefined();
+            await expect(l.ensure('courses', 0, 'sarvam')).rejects.toBeInstanceOf(RouterBudgetError);
+        } finally {
+            registerFallback(null);
+            process.env = saved;
+        }
+    });
+});
+describe('per-person Sarvam cap', () => {
+    const env = { PERSON_SARVAM_CAP_INR: '10' } as NodeJS.ProcessEnv;
+    it('passes under the cap and refuses over it with HTTP 429', async () => {
+        const l = new RouterLedger(new RouterStore(), () => env);
+        await asPerson('acct-1', async () => {
+            await expect(l.ensure('coach', 1, 'sarvam')).resolves.toBeUndefined();
+            await l.record('coach', 9.5, 'sarvam');
+            await expect(l.ensure('coach', 0.4, 'sarvam')).resolves.toBeUndefined();
+            const err = await l.ensure('coach', 1, 'sarvam').catch((e) => e);
+            expect(err).toBeInstanceOf(PersonCapError);
+            expect(err).toBeInstanceOf(RouterBudgetError);
+            expect(err.getStatus()).toBe(429);
+            expect(err.message).toBe(PERSON_CAP_MESSAGE);
+            expect(shouldFallBack(err)).toBe(false);
+            await l.record('coach', 0.5, 'sarvam');
+            await expect(l.ensure('coach', 0, 'sarvam')).rejects.toBeInstanceOf(PersonCapError);
+        });
+        // Another person, or no person (worker jobs), is not held back.
+        await asPerson('acct-2', () => expect(l.ensure('coach', 1, 'sarvam')).resolves.toBeUndefined());
+        await expect(l.ensure('coach', 1, 'sarvam')).resolves.toBeUndefined();
+    });
+    it('ignores other providers, no person and an unset cap', async () => {
+        const store = new RouterStore();
+        const l = new RouterLedger(store, () => env);
+        await asPerson('acct-1', async () => {
+            await l.record('courses', 50, 'google');
+            await expect(l.ensure('courses', 5, 'google')).resolves.toBeUndefined();
+            await expect(l.ensure('coach', 5, 'sarvam')).resolves.toBeUndefined();
+        });
+        expect(await store.personToday('acct-1')).toBe(0);
+        await l.record('coach', 50, 'sarvam');
+        expect(await store.personToday('acct-1')).toBe(0);
+        // PERSON_SARVAM_CAP_INR unset: spend is still kept per person, nothing is refused for it.
+        const store2 = new RouterStore();
+        const off = new RouterLedger(store2, () => ({}));
+        await asPerson('acct-1', async () => {
+            await off.record('coach', 12, 'sarvam');
+            await expect(off.ensure('coach', 1, 'sarvam')).resolves.toBeUndefined();
+        });
+        expect(await store2.personToday('acct-1')).toBe(12);
+    });
+});
+describe('translation on Sarvam 105B', () => {
+    const saved = { ...process.env };
+    afterEach(() => {
+        process.env = { ...saved };
+        jest.restoreAllMocks();
+        registerFallback(null);
+    });
+    it('sends the provider translate prompt to /v2/chat/completions, chunk by chunk', async () => {
+        registerFallback(null);
+        process.env.SARVAM_API_KEY = 'test-key';
+        process.env.SARVAM_TRANSLATE_MODEL = 'sarvam-105b';
+        const bodies: { url: string; body: any }[] = [];
+        jest.spyOn(global, 'fetch').mockImplementation((async (url: string, init: any) => {
+            const body = JSON.parse(init.body);
+            bodies.push({ url, body });
+            return new Response(JSON.stringify({ model: 'sarvam-105b', choices: [{ message: { content: `HI:${body.messages[1].content.trim()}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 50 } }), { status: 200 });
+        }) as any);
+        const text = `${'a'.repeat(4000)}\n\n${'b'.repeat(4000)}`;
+        const out = await sarvamTranslateText(text, 'hi-IN', { feature: 'translation', script: 'latin' });
+        expect(bodies).toHaveLength(2);
+        for (const { url, body } of bodies) {
+            expect(url).toBe('https://api.sarvam.ai/v2/chat/completions');
+            expect(body.model).toBe('sarvam-105b');
+            expect(body.messages[0]).toEqual({ role: 'system', content: prompts.language.translate('Hindi', 'latin') });
+            expect(body.messages[1].role).toBe('user');
+            expect(body.reasoning_effort).toBe('low');
+        }
+        expect(out.startsWith('HI:a')).toBe(true);
+        expect(out).toContain('\n\nHI:b');
+    });
+    it('keeps Mayura on /translate', async () => {
+        registerFallback(null);
+        process.env.SARVAM_API_KEY = 'test-key';
+        process.env.SARVAM_TRANSLATE_MODEL = 'mayura:v1';
+        const urls: string[] = [];
+        jest.spyOn(global, 'fetch').mockImplementation((async (url: string, init: any) => {
+            urls.push(url);
+            expect(JSON.parse(init.body)).toMatchObject({ model: 'mayura:v1', mode: 'code-mixed', output_script: 'roman' });
+            return new Response(JSON.stringify({ translated_text: 'namaste' }), { status: 200 });
+        }) as any);
+        await expect(sarvamTranslateText('hello', 'hi-IN', { feature: 'translation', script: 'latin' })).resolves.toBe('namaste');
+        expect(urls).toEqual(['https://api.sarvam.ai/translate']);
+    });
+});

@@ -17,7 +17,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { createContextLogger } from 'src/logger/winston.logger';
-import { BudgetError, GST, ledger as defaultLedger } from '../../services/sarvam/budget';
+import { BudgetError, GST, PersonCapError, asPerson, ledger as defaultLedger } from '../../services/sarvam/budget';
 import { isLanguage, languageOf } from '../../services/sarvam/sarvam';
 import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, SignInMessage } from '../access/access.guard';
 import { ACCESS_POLICY, type AccessPolicy } from '../access/access-policy';
@@ -169,8 +169,10 @@ export class ExplainBack {
             if (s.userId === who.id && !s.endedAt && (s.urlAt || this.d.now() - s.createdAt < SESSION_TTL_MS))
                 return refuse(HttpStatus.CONFLICT, 'busy', 'You already have a call open. End it first.');
         try {
-            await this.d.ledger.ensure('voice', voiceInr(c.maxSeconds), 'sarvam');
+            // Counts toward the caller's PERSON_SARVAM_CAP_INR (named here, not left to the request context).
+            await asPerson(who.id, () => this.d.ledger.ensure('voice', voiceInr(c.maxSeconds), 'sarvam'));
         } catch (err) {
+            if (err instanceof PersonCapError) return refuse(HttpStatus.TOO_MANY_REQUESTS, 'person_cap', err.message);
             if (err instanceof BudgetError) return refuse(HttpStatus.SERVICE_UNAVAILABLE, 'budget', 'Explain it back is paused for today. Try again tomorrow.');
             throw err;
         }
@@ -252,7 +254,8 @@ export class ExplainBack {
         const add = Math.round((totalInr - s.chargedInr) * 100) / 100;
         if (add <= 0) return;
         s.chargedInr += add;
-        await this.d.ledger.record('voice', add, 'sarvam').catch((err) => log.warn('voice cost not recorded', { error: err?.name }));
+        // end() may run from a timer and reconcile() always does: the person is named, not read from a request.
+        await asPerson(s.userId, () => this.d.ledger.record('voice', add, 'sarvam')).catch((err) => log.warn('voice cost not recorded', { error: err?.name }));
     }
     /** Sarvam's call log (duration_in_seconds) for this learner's calls since the URL was issued; charges any shortfall. */
     async reconcile(s: Session) {

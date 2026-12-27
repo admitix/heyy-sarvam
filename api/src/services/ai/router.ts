@@ -12,6 +12,8 @@ import type { GenerateOpts, HeardWord, PrismAnswer, PrismQuestion } from '../sar
  *                 another 4xx does not. Embeddings never fall back here: stored vectors come from one model, and a
  *                 vector from another model cannot be compared with them.
  *   - 'fallback': every call goes to the fallback.
+ * AI_FALLBACK_FEATURES (e.g. 'courses'): on the sarvam route, calls billed to a listed feature go to the fallback.
+ * AI_EMBED_ROUTE ('sarvam' | 'fallback', default AI_ROUTE): the route of every embedding (routeFor).
  * With no fallback registered, every call goes to Sarvam as before, whatever AI_ROUTE says.
  *
  * Every call names a tier, so the fallback can pick a model of the right size:
@@ -26,6 +28,32 @@ export const isTier = (v: unknown): v is Tier => typeof v === 'string' && (TIERS
 
 export const routeOf = (env: NodeJS.ProcessEnv = process.env): Route =>
     (env.AI_ROUTE || '').trim().toLowerCase() === 'fallback' ? 'fallback' : 'sarvam';
+/**
+ * AI_FALLBACK_FEATURES (comma list of ledger features, e.g. 'courses'): with AI_ROUTE=sarvam, calls billed to a listed
+ * feature go to the fallback (Google, then Azure) instead of Sarvam. Empty by default.
+ */
+export const fallbackFeatures = (env: NodeJS.ProcessEnv = process.env): string[] =>
+    (env.AI_FALLBACK_FEATURES || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+/**
+ * AI_EMBED_ROUTE ('sarvam' | 'fallback', default AI_ROUTE): where embeddings go, whatever their feature. Stored
+ * vectors come from one model, so every embedding follows this one setting.
+ */
+export function embedRouteOf(env: NodeJS.ProcessEnv = process.env): Route {
+    const v = (env.AI_EMBED_ROUTE || '').trim().toLowerCase();
+    return v === 'fallback' ? 'fallback' : v === 'sarvam' ? 'sarvam' : routeOf(env);
+}
+/**
+ * The route of one call of `kind` billed to `feature`: embeddings follow AI_EMBED_ROUTE; everything else follows
+ * AI_ROUTE, except that on the sarvam route a feature listed in AI_FALLBACK_FEATURES goes to the fallback.
+ */
+export function routeFor(kind: string, feature: Feature | string | undefined, env: NodeJS.ProcessEnv = process.env): Route {
+    if (kind === 'embed') return embedRouteOf(env);
+    if (routeOf(env) === 'fallback') return 'fallback';
+    return feature && fallbackFeatures(env).includes(String(feature).toLowerCase()) ? 'fallback' : 'sarvam';
+}
 
 /* ── Code-mixed language and script ─────────────────────────────────── */
 
@@ -131,9 +159,9 @@ export function fallbackProvider(): AiFallback | null {
     return registered;
 }
 
-/** The provider that answers first under the current route: 'sarvam', or the fallback's name. */
-export function primaryProvider(env: NodeJS.ProcessEnv = process.env): string {
-    const f = routeOf(env) === 'fallback' ? fallbackProvider() : null;
+/** The provider that answers a call of `kind` and `feature` first under the current routes: 'sarvam', or the fallback's name. */
+export function primaryProvider(env: NodeJS.ProcessEnv = process.env, feature?: Feature, kind = 'chat'): string {
+    const f = routeFor(kind, feature, env) === 'fallback' ? fallbackProvider() : null;
     return f ? f.name : 'sarvam';
 }
 
@@ -141,8 +169,8 @@ export function primaryProvider(env: NodeJS.ProcessEnv = process.env): string {
  * The providers that may answer first under the current route, in order: ['sarvam'], or the fallback's chain (e.g.
  * ['google', 'azure']). A ledger check that names no provider passes when any of them has budget left.
  */
-export function primaryChain(env: NodeJS.ProcessEnv = process.env): string[] {
-    const f = routeOf(env) === 'fallback' ? fallbackProvider() : null;
+export function primaryChain(env: NodeJS.ProcessEnv = process.env, feature?: Feature): string[] {
+    const f = routeFor('chat', feature, env) === 'fallback' ? fallbackProvider() : null;
     return f ? [...(f.chain?.length ? f.chain : [f.name])] : ['sarvam'];
 }
 
@@ -151,9 +179,16 @@ export function logRoute(env: NodeJS.ProcessEnv = process.env): void {
     const f = fallbackProvider();
     const route = routeOf(env);
     const names = f ? (f.chain?.length ? f.chain : [f.name]).join(', then ') : '';
-    if (!f) log.info(`AI route: sarvam only (AI_ROUTE=${route}, no fallback provider registered).`);
-    else if (route === 'fallback') log.info(`AI route: fallback, every call goes to ${names}.`);
-    else log.info(`AI route: sarvam first, ${names} on provider errors.`);
+    if (!f) {
+        log.info(`AI route: sarvam only (AI_ROUTE=${route}, no fallback provider registered).`);
+        return;
+    }
+    const listed = fallbackFeatures(env);
+    const overrides =
+        route === 'sarvam' && listed.length ? ` Features on the fallback (AI_FALLBACK_FEATURES): ${listed.join(', ')} -> ${names}.` : '';
+    const embed = ` Embeddings (AI_EMBED_ROUTE=${(env.AI_EMBED_ROUTE || '').trim() || 'unset'}): ${embedRouteOf(env) === 'fallback' ? `${f.name} (${f.embedModel})` : 'sarvam'}.`;
+    if (route === 'fallback') log.info(`AI route: fallback, every call goes to ${names}.${embed}`);
+    else log.info(`AI route: sarvam first, ${names} on provider errors.${overrides}${embed}`);
 }
 
 /* ── Routing ────────────────────────────────────────────────────────── */
@@ -180,10 +215,18 @@ export function decision(route: Route, hasFallback: boolean, kind = 'chat'): Dec
     return kind === 'embed' ? 'sarvam' : 'sarvam-then-fallback';
 }
 
-/** Runs one call through the route: `sarvam` and/or `fallback` (given the registered provider). */
-export async function routed<T>(kind: string, sarvam: () => Promise<T>, fallback: (f: AiFallback) => Promise<T>): Promise<T> {
+/**
+ * Runs one call through the route of its `kind` and `feature` (routeFor): `sarvam` and/or `fallback` (given the
+ * registered provider).
+ */
+export async function routed<T>(
+    kind: string,
+    sarvam: () => Promise<T>,
+    fallback: (f: AiFallback) => Promise<T>,
+    feature?: Feature,
+): Promise<T> {
     const f = fallbackProvider();
-    const d = decision(routeOf(), Boolean(f), kind);
+    const d = decision(routeFor(kind, feature), Boolean(f), kind);
     if (d === 'sarvam') return sarvam();
     if (d === 'fallback') return fallback(f!);
     try {

@@ -7,6 +7,8 @@ import {
     Inject,
     Injectable,
     Module,
+    NestInterceptor,
+    CallHandler,
     Provider,
     SetMetadata,
     UnauthorizedException,
@@ -16,6 +18,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { timingSafeEqual } from 'crypto';
 import { DataSource } from 'typeorm';
+import { Observable } from 'rxjs';
+import { personContext } from '../../services/sarvam/budget';
 import { SESSION_HEADER, decodeLearner, newLearnerId, readCookie, setLearnerCookie } from '../learner/learner-session';
 import { ACCESS_POLICY, OpenAccessPolicy, type AccessPolicy, type CoachPrincipal } from './access-policy';
 import { UsageLimits } from './usage-limits';
@@ -172,6 +176,29 @@ export class SiteThrottlerGuard extends ThrottlerGuard {
     }
 }
 
+/**
+ * Sets the person every Sarvam call of this request counts toward (budget.ts personContext, for
+ * PERSON_SARVAM_CAP_INR): the guards' `request.coachUser` (the signed-in account, else the anonymous learner), else a
+ * valid learner cookie, else none. Global; interceptors run after guards. The handler runs inside the context, so
+ * streamed answers (Hey Coach's server-sent events, written from the handler) count too.
+ */
+@Injectable()
+export class PersonContextInterceptor implements NestInterceptor {
+    intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+        if (context.getType() !== 'http') return next.handle();
+        const req = context.switchToHttp().getRequest();
+        let person: string | null = typeof req?.coachUser?.id === 'string' ? req.coachUser.id : null;
+        if (!person) {
+            try {
+                person = decodeLearner(readCookie(req)) ?? null;
+            } catch {
+                person = null;
+            }
+        }
+        const store = { person: person ? person.slice(0, 64) : null };
+        return new Observable((subscriber) => personContext.run(store, () => next.handle().subscribe(subscriber)));
+    }
+}
 const GUARDS = [LearnerGuard, OptionalLearnerGuard, AccountGuard, LearnerThrottlerGuard, UsageLimits];
 
 /**

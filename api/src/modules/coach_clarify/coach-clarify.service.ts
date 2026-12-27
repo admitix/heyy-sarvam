@@ -24,7 +24,7 @@ import {
 import { ClarifyConfig, readClarifyConfig } from './clarify.config';
 import { isLanguage, languageOf, topOf, translate } from '../../services/sarvam/sarvam';
 import { isScript, scriptFor, type Script } from '../../services/ai/router';
-import { BudgetError, ledger } from '../../services/sarvam/budget';
+import { BudgetError, PersonCapError, ledger } from '../../services/sarvam/budget';
 import { LimitError, UsageLimits } from '../access/usage-limits';
 import { ClarifyUsageService } from './clarify-usage.service';
 import { LessonChapter, LessonContext, chapterOf, chapterText, fullText, outline } from './context/lesson-context';
@@ -165,8 +165,13 @@ export class CoachClarifyService {
                 'That recording is too long. Ask a shorter question.',
             );
         // Over the day's Sarvam budget for Hey Coach: refused before anything is counted. Saved notes still open.
-        if (!(await ledger.allows('coach')))
-            return refuse(HttpStatus.SERVICE_UNAVAILABLE, 'budget', 'Hey Coach is paused for today. Your saved notes are still here.');
+        const room = await ledger.ensure('coach').then(
+            () => null,
+            (e) => e,
+        );
+        if (room instanceof PersonCapError) return refuse(HttpStatus.TOO_MANY_REQUESTS, 'person_cap', room.message);
+        if (room && !(room instanceof BudgetError)) throw room;
+        if (room) return refuse(HttpStatus.SERVICE_UNAVAILABLE, 'budget', 'Hey Coach is paused for today. Your saved notes are still here.');
         // A few asks an hour (account_usage), then the daily ask cap (coach_clarify_usage).
         try {
             await this.limits.take('coach_ask', userId);

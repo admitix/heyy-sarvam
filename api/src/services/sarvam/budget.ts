@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { HttpException, HttpStatus, Injectable, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -23,6 +24,11 @@ import { primaryChain } from '../ai/router';
  *
  * Today's totals are cached for a few seconds (SARVAM_BUDGET_CACHE_MS, default 5000) so a burst of calls does not
  * read the table every time; this process's own spend is added to the cache at once.
+ *
+ * Per person (temporary, for testing): with PERSON_SARVAM_CAP_INR set above 0, the person a request is for (the
+ * signed-in account, else the learner cookie: personContext, set per request by PersonContextInterceptor) has a
+ * daily Sarvam cap of their own, kept in person_spend (day, person). A Sarvam call over it is refused with
+ * PersonCapError (HTTP 429). Calls with no person (worker jobs, scripts) are not capped per person.
  */
 const log = createContextLogger('SarvamBudget');
 
@@ -74,21 +80,44 @@ export const sttInr = (seconds: number) => withGst((Math.max(0, seconds) / 60) *
 export const dictateInr = (seconds: number) => withGst((Math.max(0, seconds) / 60) * PRICES.dictatePerMin);
 export const parseInr = (pages: number) => withGst(Math.max(0, pages) * PRICES.parsePerPage);
 
-/** A Sarvam call refused by the ledger. Answers HTTP 503 with a plain message. */
+/** A Sarvam call refused by the ledger. Answers HTTP 503 with a plain message (PersonCapError: 429). */
 export class BudgetError extends HttpException {
     constructor(
-        readonly reason: 'paused' | 'daily_cap' | 'share',
+        readonly reason: 'paused' | 'daily_cap' | 'share' | 'person_cap',
         readonly feature: Feature,
+        message?: string,
+        status: number = HttpStatus.SERVICE_UNAVAILABLE,
     ) {
         super(
-            reason === 'paused'
-                ? 'This is paused for now. Everything already made still works.'
-                : 'This is paused for today. Everything already made still works; try again tomorrow.',
-            HttpStatus.SERVICE_UNAVAILABLE,
+            message ??
+                (reason === 'paused'
+                    ? 'This is paused for now. Everything already made still works.'
+                    : 'This is paused for today. Everything already made still works; try again tomorrow.'),
+            status,
         );
         this.name = 'BudgetError';
     }
 }
+export const PERSON_CAP_MESSAGE = "You've used today's test allowance. Thanks for testing! Lessons you've already heard still play.";
+/**
+ * One person's Sarvam spend today reached PERSON_SARVAM_CAP_INR: HTTP 429. A BudgetError (name 'BudgetError'), so the
+ * router does not send the call to the fallback instead.
+ */
+export class PersonCapError extends BudgetError {
+    constructor(feature: Feature) {
+        super('person_cap', feature, PERSON_CAP_MESSAGE, HttpStatus.TOO_MANY_REQUESTS);
+    }
+}
+/* ── Who a call is for (per request) ────────────────────────────────── */
+export type PersonCtx = { person: string | null };
+/** The person the current request is for; set by PersonContextInterceptor (access.guard.ts). */
+export const personContext = new AsyncLocalStorage<PersonCtx>();
+/** The person in the current async context, or null. */
+export const currentPerson = (): string | null => personContext.getStore()?.person ?? null;
+/** Runs `fn` with `person` as the current person (the voice agent's end and cost corrections run outside a request). */
+export const asPerson = <T>(person: string | null, fn: () => T): T => personContext.run({ person: person ? String(person).slice(0, 64) : null }, fn);
+/** PERSON_SARVAM_CAP_INR: ₹ a person may spend on Sarvam per IST day; 0 or unset is off. */
+export const personCapInr = (env: NodeJS.ProcessEnv = process.env) => positive(env.PERSON_SARVAM_CAP_INR, 0);
 
 export type BudgetConfig = { paused: boolean; capInr: number; shares: Record<Feature, number> };
 export const SARVAM = 'sarvam';
@@ -142,6 +171,9 @@ export interface LedgerStore {
     add(feature: Feature, inr: number, provider?: string): Promise<void>;
     /** True the first time this level is claimed today (across processes). */
     claimAlert(level: number): Promise<boolean>;
+    /** Today's Sarvam spend (₹) of one person. A store without it has no per-person cap. */
+    personToday?(person: string): Promise<number>;
+    addPerson?(person: string, inr: number): Promise<void>;
 }
 
 /** In-memory store, used until the database store is registered (scripts, tests). */
@@ -149,13 +181,23 @@ export class MemoryLedgerStore implements LedgerStore {
     private day = '';
     private rows = new Map<string, number>();
     private alerts = new Set<number>();
+    private people = new Map<string, number>();
     private roll() {
         const d = istDay();
         if (d !== this.day) {
             this.day = d;
             this.rows.clear();
             this.alerts.clear();
+            this.people.clear();
         }
+    }
+    async personToday(person: string) {
+        this.roll();
+        return this.people.get(person) ?? 0;
+    }
+    async addPerson(person: string, inr: number) {
+        this.roll();
+        this.people.set(person, (this.people.get(person) ?? 0) + inr);
     }
     async today() {
         this.roll();
@@ -199,6 +241,17 @@ export class PgLedgerStore implements LedgerStore {
             [feature, inr, provider],
         );
     }
+    async personToday(person: string) {
+        const rows = await this.db.query(`SELECT inr::float AS inr FROM person_spend WHERE day = ${IST_TODAY} AND person = $1`, [person]);
+        return Number(rows[0]?.inr ?? 0);
+    }
+    async addPerson(person: string, inr: number) {
+        await this.db.query(
+            `INSERT INTO person_spend (day, person, inr) VALUES (${IST_TODAY}, $1, $2)
+             ON CONFLICT (day, person) DO UPDATE SET inr = person_spend.inr + EXCLUDED.inr`,
+            [person, inr],
+        );
+    }
     async claimAlert(level: number) {
         const rows = await this.db.query(
             `INSERT INTO sarvam_spend_alerts (day, level) VALUES (${IST_TODAY}, $1) ON CONFLICT DO NOTHING RETURNING level`,
@@ -210,6 +263,7 @@ export class PgLedgerStore implements LedgerStore {
 
 export class SarvamLedger {
     private cache: { at: number; day: string; t: Record<string, Totals> } | null = null;
+    private people = new Map<string, { at: number; day: string; inr: number }>();
 
     constructor(
         private store: LedgerStore = new MemoryLedgerStore(),
@@ -220,6 +274,7 @@ export class SarvamLedger {
     use(store: LedgerStore) {
         this.store = store;
         this.cache = null;
+        this.people.clear();
     }
 
     private get cacheMs() {
@@ -243,15 +298,44 @@ export class SarvamLedger {
         return (all[provider] ??= empty());
     }
 
+    /** Today's Sarvam spend (₹) of `person`, at most a few seconds old. A store that cannot tell counts as 0. */
+    async personTotal(person: string): Promise<number> {
+        const day = istDay(this.now());
+        const hit = this.people.get(person);
+        if (hit && hit.day === day && this.now() - hit.at < this.cacheMs) return hit.inr;
+        let inr = 0;
+        try {
+            inr = (await this.store.personToday?.(person)) ?? 0;
+        } catch (err) {
+            // The per-person cap is a test aid: a missing table must not stop calls.
+            log.warn('person spend not read', { error: (err as Error)?.name ?? 'Error' });
+        }
+        if (this.people.size > 5000) this.people.clear();
+        this.people.set(person, { at: this.now(), day, inr });
+        return inr;
+    }
+    /** PersonCapError when the current person's Sarvam spend today plus `estimateInr` is over PERSON_SARVAM_CAP_INR. */
+    private async ensurePerson(feature: Feature, estimateInr: number): Promise<void> {
+        const cap = personCapInr(this.env());
+        const person = currentPerson();
+        if (!(cap > 0) || !person) return;
+        const used = await this.personTotal(person);
+        const est = Math.max(0, estimateInr);
+        if (used + est > cap || (est === 0 && used >= cap)) {
+            log.warn('sarvam call refused: person cap', { feature, used: round(used), capInr: cap, estimateInr: round(est) });
+            throw new PersonCapError(feature);
+        }
+    }
     /**
      * Throws BudgetError when a call of `feature` costing about `estimateInr` may not run now. A call that names no
-     * provider is checked against the providers answering first under AI_ROUTE: it may run when any of them may
-     * (the first refusal is thrown when none may).
+     * provider is checked against the providers answering `feature` first (AI_ROUTE and AI_FALLBACK_FEATURES): it may
+     * run when any of them may (the first refusal is thrown when none may). A Sarvam call is also checked against the
+     * current person's cap (PersonCapError).
      */
     async ensure(feature: Feature, estimateInr = 0, provider?: string): Promise<void> {
         if (provider) return this.ensureOne(feature, estimateInr, provider);
         let first: unknown = null;
-        for (const p of primaryChain(this.env())) {
+        for (const p of primaryChain(this.env(), feature)) {
             try {
                 return await this.ensureOne(feature, estimateInr, p);
             } catch (e) {
@@ -271,6 +355,7 @@ export class SarvamLedger {
             log.warn(`${p} call refused`, { feature, reason, estimateInr: round(estimateInr) });
             throw new BudgetError(reason, feature);
         }
+        if (p === SARVAM) await this.ensurePerson(feature, estimateInr);
     }
 
     /** True when a call of `feature` may run now (no throw). */
@@ -297,6 +382,12 @@ export class SarvamLedger {
         if (this.cache) {
             t.total += inr;
             t.byFeature[feature] = (t.byFeature[feature] ?? 0) + inr;
+        }
+        const person = provider === SARVAM ? currentPerson() : null;
+        if (person && this.store.addPerson) {
+            await this.store.addPerson(person, inr).catch((err) => log.warn('person spend not recorded', { error: (err as Error)?.name ?? 'Error' }));
+            const hit = this.people.get(person);
+            if (hit && hit.day === istDay(this.now())) hit.inr += inr;
         }
         for (const pct of crossed(cfg.capInr, before, before + inr)) {
             if (!(await this.store.claimAlert(provider === SARVAM ? pct : 1000 + pct).catch(() => false))) continue;

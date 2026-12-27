@@ -426,7 +426,7 @@ const FROM_DOCUMENT_SCHEMA = {
     properties: { topic: str, summary: str },
 };
 
-/** A course request ({ topic, summary }) from a parsed syllabus or notes (Sarvam 105B, billed to 'extras'). */
+/** A course request ({ topic, summary }) from a parsed syllabus or notes (intake, billed to 'courses'). */
 export function courseFromDocument(text: string, signal?: AbortSignal) {
     return call<{ topic: string; summary: string }>('from-document', courseModels().intake, {
         prompt: prompts.course.fromDocument(text.slice(0, 12_000)),
@@ -435,7 +435,7 @@ export function courseFromDocument(text: string, signal?: AbortSignal) {
         effort: 'low',
         maxTokens: 2000,
         signal,
-        feature: 'extras',
+        feature: 'courses',
     });
 }
 

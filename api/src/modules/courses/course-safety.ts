@@ -35,6 +35,7 @@ export async function gemmaSafety(kind: 'course request' | 'lesson', content: st
             'safety',
             () => sarvamSafety(kind, content, model, signal),
             (f) => f.safety(kind, content, { policy: prompts.safety, feature: 'courses', signal }),
+            'courses',
         );
     } catch (err: any) {
         // Out of budget is not "unavailable": the step waits instead of publishing without the second check.

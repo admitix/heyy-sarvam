@@ -214,6 +214,7 @@ export async function llmGenerate(
             const { model: _model, ...rest } = o;
             return f.chat({ ...rest, tier: o.tier ?? 'fast' });
         },
+        o.feature,
     );
 }
 
@@ -309,7 +310,7 @@ export const EMBED_DIMS = 768;
 
 /** One vector for comparing texts by meaning (unit length, so the dot product is the cosine similarity). */
 export async function embedText(text: string, feature: Feature, signal?: AbortSignal): Promise<{ vector: number[]; tokens: number }> {
-    return routed('embed', () => sarvamEmbed(text, feature, signal), (f) => f.embed(text, { feature, signal }));
+    return routed('embed', () => sarvamEmbed(text, feature, signal), (f) => f.embed(text, { feature, signal }), feature);
 }
 
 async function sarvamEmbed(text: string, feature: Feature, signal?: AbortSignal): Promise<{ vector: number[]; tokens: number }> {
@@ -368,8 +369,8 @@ function voiceOf(language: string, f: VoicedFallback | null): string {
  * The voice that speaks `language` first under the current route (AI_ROUTE), as voiceOf names it. Stored clips carry
  * it in their name, so a change of route or voice makes new clips instead of mixing two voices in one lesson.
  */
-export const voiceId = (language: string): string =>
-    voiceOf(language, primaryProvider() === 'sarvam' ? null : (fallbackProvider() as VoicedFallback | null));
+export const voiceId = (language: string, feature: Feature = 'voice'): string =>
+    voiceOf(language, primaryProvider(process.env, feature, 'speak') === 'sarvam' ? null : (fallbackProvider() as VoicedFallback | null));
 
 /* ── Bulbul (text to speech) ────────────────────────────────────────── */
 
@@ -408,6 +409,7 @@ export async function speak(
             const r = await f.speak(text, language, { feature, signal });
             return { mp3: r.mp3, chars: r.chars, voice: voiceOf(language, f) };
         },
+        feature,
     );
 }
 
@@ -467,6 +469,7 @@ export async function transcribe(
             });
             return { text: r.text, language: r.language, confidence: r.confidence };
         },
+        o.feature,
     );
 }
 
@@ -505,6 +508,7 @@ export async function wordsOf(
         async (f) =>
             (await f.transcribe(mp3, { mimeType: 'audio/mpeg', language: isLanguage(language) ? language : undefined, feature, signal, seconds, words: true }))
                 .words,
+        feature,
     );
 }
 
@@ -578,6 +582,7 @@ export async function translate(
         'translate',
         () => sarvamTranslate(text, target, source, script, o),
         (f) => f.translate(text, target, { source, script, feature: o.feature, signal: o.signal }),
+        o.feature,
     );
 }
 
@@ -589,6 +594,7 @@ async function sarvamTranslate(
     o: { signal?: AbortSignal; feature: Feature },
 ): Promise<string> {
     const model = TRANSLATE_MODEL();
+    if (isLlmTranslate(model)) return llmTranslate(text, target, script, model, o);
     const mayura = model.startsWith('mayura');
     // Priced by length: the whole text is checked before the first piece is sent.
     await ledger.ensure(o.feature, translateInr(text.length), 'sarvam');
@@ -610,6 +616,46 @@ async function sarvamTranslate(
             { signal: o.signal, attemptMs: 45_000, what: 'Sarvam Translate', feature: o.feature, estimateInr: translateInr(piece.length) },
         );
         out.push(String(j?.translated_text ?? piece));
+    }
+    return out.join('');
+}
+
+/** SARVAM_TRANSLATE_MODEL=sarvam-105b (or sarvam-105b-*): translation is a Sarvam 105B chat call, priced by tokens. */
+export const isLlmTranslate = (model: string) => model.startsWith('sarvam-105b');
+/** Chunk size of the 105B translation path: the Google provider's (google.ts translate). */
+const LLM_TRANSLATE_CHUNK = 6000;
+
+/**
+ * Translation on Sarvam 105B with the prompt the fallback providers use (prompts.language.translate: code-mixed,
+ * technical words in English, the learner's script), chunked on blank lines and lines. Sarvam only: on a provider
+ * error the router's fallback translates the whole text instead.
+ */
+async function llmTranslate(text: string, target: string, script: Script, model: string, o: { signal?: AbortSignal; feature: Feature }): Promise<string> {
+    const system = prompts.language.translate(languageOf(target).name, script);
+    const out: string[] = [];
+    for (const piece of translateChunks(text, LLM_TRANSLATE_CHUNK)) {
+        if (!piece.trim()) {
+            out.push(piece);
+            continue;
+        }
+        const r = await sarvamGenerate({
+            feature: o.feature,
+            tier: 'fast',
+            model,
+            system,
+            user: piece,
+            effort: 'low',
+            temperature: 0.2,
+            maxTokens: Math.max(2048, piece.length * 4),
+            attemptMs: 90_000,
+            attempts: 2,
+            signal: o.signal,
+        });
+        if (!r.text) throw new SarvamError(`translation came back empty (finish_reason=${r.finishReason || 'unknown'})`);
+        // Keep the piece's own leading and trailing blank lines, which the model drops.
+        const lead = piece.match(/^\s*/)?.[0] ?? '';
+        const trail = piece.match(/\s*$/)?.[0] ?? '';
+        out.push(lead + r.text + trail);
     }
     return out.join('');
 }
@@ -763,7 +809,7 @@ export async function decide(
     feature: Feature,
     signal?: AbortSignal,
 ): Promise<{ answers: Record<string, PrismAnswer>; tokens: number; model: string }> {
-    return routed('decide', () => sarvamDecide(state, questions, feature, signal), (f) => f.decide(state, questions, { feature, signal }));
+    return routed('decide', () => sarvamDecide(state, questions, feature, signal), (f) => f.decide(state, questions, { feature, signal }), feature);
 }
 
 async function sarvamDecide(
@@ -819,6 +865,7 @@ export async function dictateClip(
         'dictate',
         () => sarvamDictate(audio, o),
         async (f) => ({ ...(await f.dictate(audio, o)), degraded: null }),
+        o.feature,
     );
 }
 
@@ -869,6 +916,7 @@ export async function parseDocument(
         'parse',
         () => sarvamParse(file, o),
         (f) => f.parseDocument(file, { mimeType: o.mimeType, pages: o.pages, feature: o.feature, signal: o.signal }),
+        o.feature,
     );
 }
 
