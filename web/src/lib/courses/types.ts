@@ -204,7 +204,8 @@ export type Plan = {
   headline: string;
   /** 2-3 items: "You said you've used lists" → "We skip lesson 1.2". */
   because: { said: string; so: string }[];
-  milestones: { week: number; by: string; title: string }[];
+  /** `optional`: the week is cut from this learner's short path. */
+  milestones: { week: number; by: string; title: string; optional?: boolean }[];
   /** The capstone, in the learner's context. */
   capstone: string;
   /** "Evenings, 10 minutes" */
@@ -213,8 +214,38 @@ export type Plan = {
   headStartPct: number;
   /** When the learner finishes at their pace (goalDate is their own deadline when they gave one). */
   finishDate?: string;
-  /** The deadline is tight at this pace; the headline says so. */
+  /** The deadline is tight at this pace; the plan offers "Move my goal" or "Keep my date". */
   tight?: boolean;
+  /** This learner's short path (they kept their date), or null for the full course. */
+  trim?: PlanTrim | null;
+};
+export type PlanTrim = {
+  keptLessons: number;
+  totalLessons: number;
+  /** "We keep 14 of 38 lessons and the capstone." */
+  summary: string;
+  /** What the short path means, in the learner's language. */
+  means: string;
+  droppedWeeks: number[];
+};
+/** POST /courses/:slug/goal/plan/deadline {choice: "keep", preview: true}: what a short path keeps. Nothing is stored yet. */
+export type CutPreview = {
+  key: string;
+  /** False: even the shortest path misses the date; only "Move my goal" makes sense. */
+  fits: boolean;
+  deadline: string;
+  finishDate: string | null;
+  fullFinish: string;
+  minutesPerDay: number;
+  budgetMinutes: number;
+  keptMinutes: number;
+  fullMinutes: number;
+  keptLessons: number;
+  totalLessons: number;
+  summary: string;
+  means: string;
+  /** `cut`: lesson titles skipped ("2.3 Empathy maps"); empty for weeks not written yet. */
+  weeks: { n: number; title: string; mode: "keep" | "trim" | "drop"; planned: boolean; kept: number; total: number; cut: string[] }[];
 };
 export type MapLesson = {
   key: string;
@@ -222,7 +253,8 @@ export type MapLesson = {
   n: number;
   title: string;
   minutes: number;
-  state: "done" | "current" | "open" | "locked" | "skipped";
+  /** optional: cut from this learner's short path; still openable. */
+  state: "done" | "current" | "open" | "locked" | "skipped" | "optional";
   href: string;
   pro: boolean;
   /** Why the viewer can't open it (access policy). The current lesson can carry one: "signin" means a free account. */
@@ -238,6 +270,8 @@ export type Journey = {
     title: string;
     level: string;
     ready: boolean;
+    /** The whole week is cut from this learner's short path. */
+    optional?: boolean;
     lessons: MapLesson[];
     checkpoint: { href: string; state: "done" | "open" | "locked" };
   }[];

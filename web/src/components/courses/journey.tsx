@@ -6,7 +6,7 @@ import dynamic from "next/dynamic";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { useGSAP } from "@gsap/react";
-import { ArrowRight, Check, ChevronsRight, ClipboardCheck, Flag, Lock, PenLine, Play, Sparkles, Target } from "lucide-react";
+import { ArrowRight, Check, ChevronsRight, ClipboardCheck, Flag, Loader2, Lock, PenLine, Play, Scissors, Sparkles, Target } from "lucide-react";
 import { PUBLIC_API } from "@/lib/api-base";
 import { coachFetch } from "@/lib/session";
 import { useEntitlement } from "@/lib/billing/client";
@@ -34,7 +34,7 @@ export class GoalApiError extends Error {
  * One call to the goal and journey endpoints (/api/v1/courses/:slug/...), with the learner cookie. Unwraps the API's
  * {message, statusCode, data} envelope; a failed call throws GoalApiError with the API's message when it has one.
  */
-export async function journeyCall<T>(slug: string, path: string, init: { method?: "GET" | "POST" | "PUT"; body?: unknown } = {}): Promise<T> {
+export async function journeyCall<T>(slug: string, path: string, init: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown } = {}): Promise<T> {
   const r = await coachFetch(`${PUBLIC_API}/courses/${encodeURIComponent(slug)}${path}`, {
     method: init.method ?? "GET",
     cache: "no-store",
@@ -156,7 +156,7 @@ export function JourneyView({ c, lang, fresh }: { c: CourseDetail; lang: Lang; f
     <>
       <section aria-labelledby="journey-title" className="lg:grid lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)] lg:items-start lg:gap-12">
         <aside className="space-y-4 lg:sticky lg:top-28">
-          <GoalPanel j={j} goalOn={goalOn} onOpen={() => setSheet(true)} />
+          <GoalPanel j={j} goalOn={goalOn} onOpen={() => setSheet(true)} onJourney={setRemote} />
         </aside>
         <div className="mt-10 lg:mt-0">
           <h2 id="journey-title" className="heyy-display text-[clamp(2.2rem,6vw,3.4rem)] text-[var(--lv2-ink)]">
@@ -192,10 +192,11 @@ const BTN =
   "inline-flex h-12 items-center justify-center gap-2 rounded-[14px] px-5 font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lv2-ink)]";
 
 /** The goal and progress beside the map: the plan when there is one, else the "Set my goal" invitation. */
-function GoalPanel({ j, goalOn, onOpen }: { j: Journey; goalOn: boolean; onOpen: () => void }) {
+function GoalPanel({ j, goalOn, onOpen, onJourney }: { j: Journey; goalOn: boolean; onOpen: () => void; onJourney: (j: Journey) => void }) {
   const lessons = j.weeks.flatMap((w) => w.lessons);
   const done = lessons.filter((l) => l.state === "done").length;
   const skipped = lessons.filter((l) => l.state === "skipped").length;
+  const optional = lessons.filter((l) => l.state === "optional").length;
   const plan = j.plan;
   return (
     <>
@@ -217,10 +218,10 @@ function GoalPanel({ j, goalOn, onOpen }: { j: Journey; goalOn: boolean; onOpen:
                   const w = j.weeks.find((x) => x.n === m.week);
                   const wDone = Boolean(w?.lessons.length) && w!.lessons.every((l) => l.state === "done" || l.state === "skipped");
                   return (
-                    <li key={m.week} className="min-w-0 flex-1" title={`Week ${m.week}: ${m.title}`}>
-                      <span className={cn("block h-1.5 rounded-full", wDone ? "bg-[#d6ff2e]" : "bg-white/15")} />
+                    <li key={m.week} className={cn("min-w-0 flex-1", m.optional && "opacity-45")} title={`Week ${m.week}: ${m.title}${m.optional ? " (optional)" : ""}`}>
+                      <span className={cn("block h-1.5 rounded-full", wDone ? "bg-[#d6ff2e]" : m.optional ? "border border-dashed border-white/40" : "bg-white/15")} />
                       <span className="lv2-mono mt-1.5 block truncate text-[10px] uppercase text-white/55">W{m.week}</span>
-                      <span className="lv2-mono block truncate text-[10px] text-white/80">{fmtDate(m.by)}</span>
+                      <span className="lv2-mono block truncate text-[10px] text-white/80">{m.optional ? "opt." : fmtDate(m.by)}</span>
                     </li>
                   );
                 })}
@@ -233,6 +234,7 @@ function GoalPanel({ j, goalOn, onOpen }: { j: Journey; goalOn: boolean; onOpen:
                 {plan.capstone}
               </span>
             </p>
+            {plan.trim && <ShortPath slug={j.course.slug} trim={plan.trim} onJourney={onJourney} />}
             <button type="button" onClick={onOpen} className="lv2-mono mt-4 inline-flex items-center gap-1.5 text-[11px] uppercase text-white/70 underline-offset-4 hover:text-white hover:underline">
               <PenLine aria-hidden size={12} /> Change my goal
             </button>
@@ -260,6 +262,7 @@ function GoalPanel({ j, goalOn, onOpen }: { j: Journey; goalOn: boolean; onOpen:
           <p className="lv2-mono text-[11px] uppercase tracking-[0.12em] text-[var(--lv2-muted)]">Progress</p>
           <p className="lv2-mono text-[12px] text-[var(--lv2-muted)]">
             {done} of {lessons.length} done{skipped ? ` · ${skipped} skipped` : ""}
+            {optional ? ` · ${optional} optional` : ""}
           </p>
         </div>
         <p className="heyy-display mt-1 text-[44px] leading-none text-[var(--lv2-ink)]">{j.progressPct}%</p>
@@ -280,6 +283,48 @@ function GoalPanel({ j, goalOn, onOpen }: { j: Journey; goalOn: boolean; onOpen:
         )}
       </div>
     </>
+  );
+}
+
+/** The learner's short path on the goal panel, with "Restore the full course" (asks first). */
+function ShortPath({ slug, trim, onJourney }: { slug: string; trim: NonNullable<NonNullable<Journey["plan"]>["trim"]>; onJourney: (j: Journey) => void }) {
+  const [step, setStep] = useState<"idle" | "ask" | "busy" | "failed">("idle");
+  const restore = async () => {
+    setStep("busy");
+    try {
+      const r = await journeyCall<{ journey: Journey }>(slug, "/goal/plan/trim", { method: "DELETE" });
+      onJourney(r.journey);
+    } catch {
+      setStep("failed");
+    }
+  };
+  return (
+    <div className="mt-3 rounded-2xl border border-white/15 p-3 text-[13.5px] leading-snug text-[#eceae2]">
+      <p className="lv2-mono inline-flex items-center gap-1.5 text-[10px] uppercase text-[#d6ff2e]">
+        <Scissors aria-hidden size={12} /> Short path: {trim.keptLessons} of {trim.totalLessons} lessons
+      </p>
+      {trim.means && <p className="mt-1.5">{trim.means}</p>}
+      {step === "ask" || step === "busy" ? (
+        <div className="mt-2.5">
+          <p className="text-[13px] text-[#c6c2b4]">All {trim.totalLessons} lessons come back. Your finish date moves later.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" onClick={() => void restore()} disabled={step === "busy"} className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#d6ff2e] px-3 text-[13px] font-semibold text-[#0a0a08] disabled:opacity-60">
+              {step === "busy" && <Loader2 aria-hidden size={14} className="animate-spin" />} Restore it
+            </button>
+            <button type="button" onClick={() => setStep("idle")} disabled={step === "busy"} className="h-9 rounded-xl border border-white/25 px-3 text-[13px] text-white/85 hover:border-white/60">
+              Keep the short path
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setStep("ask")} className="lv2-mono mt-2 text-[11px] uppercase text-white/75 underline underline-offset-4 hover:text-white">
+          Restore the full course
+        </button>
+      )}
+      <p aria-live="polite" className="mt-1 text-[12.5px] text-[#ff9b73]">
+        {step === "failed" ? "That did not work. Your short path is still on. Try again." : ""}
+      </p>
+    </div>
   );
 }
 
@@ -308,8 +353,8 @@ const xOf = (off: number) => 50 + off * 46;
 
 type Row =
   | { kind: "lesson"; l: MapLesson }
-  | { kind: "ghost"; label: string }
-  | { kind: "checkpoint"; week: number; href: string; state: "done" | "open" | "locked" };
+  | { kind: "ghost"; label: string; optional?: boolean }
+  | { kind: "checkpoint"; week: number; href: string; state: "done" | "open" | "locked"; optional?: boolean };
 
 const rowDone = (r: Row) => (r.kind === "lesson" ? r.l.state === "done" || r.l.state === "skipped" : r.kind === "checkpoint" && r.state === "done");
 const rowReached = (r: Row) => rowDone(r) || (r.kind === "lesson" && r.l.state === "current");
@@ -354,15 +399,20 @@ function JourneyMap({ j, c }: { j: Journey; c: CourseDetail }) {
           const cw = c.weeks.find((x) => x.n === w.n);
           // A week that isn't written yet is one locked stop; its lessons appear when a learner gets there.
           const rows: Row[] = w.lessons.length
-            ? [...w.lessons.map((l): Row => ({ kind: "lesson", l })), { kind: "checkpoint", week: w.n, href: w.checkpoint.href, state: w.checkpoint.state }]
-            : [{ kind: "ghost", label: `Week ${w.n} opens when you get here` }];
+            ? [...w.lessons.map((l): Row => ({ kind: "lesson", l })), { kind: "checkpoint", week: w.n, href: w.checkpoint.href, state: w.checkpoint.state, optional: w.optional }]
+            : [{ kind: "ghost", label: w.optional ? `Week ${w.n} is optional` : `Week ${w.n} opens when you get here`, optional: w.optional }];
           const offs = rows.map(() => WAVE[wave++ % WAVE.length]);
           const isCurrent = w.lessons.some((l) => l.state === "current");
           const doneN = w.lessons.filter((l) => l.state === "done" || l.state === "skipped").length;
           const pro = w.lessons.some((l) => l.pro) || w.n > 1;
           return (
             <li key={w.n} aria-labelledby={`week-${w.n}`}>
-              <div className={cn("rounded-[22px] p-5", isCurrent ? "bg-[#0a0a08] text-[#f3f0e4]" : "border border-[var(--lv2-line)] bg-[var(--lv2-card)]")}>
+              <div
+                className={cn(
+                  "rounded-[22px] p-5",
+                  isCurrent ? "bg-[#0a0a08] text-[#f3f0e4]" : w.optional ? "border border-dashed border-[var(--lv2-line-strong)] bg-transparent" : "border border-[var(--lv2-line)] bg-[var(--lv2-card)]",
+                )}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <p className={cn("lv2-mono text-[11px] uppercase tracking-[0.12em]", isCurrent ? "text-[#d6ff2e]" : "text-[var(--lv2-muted)]")}>
                     Week {w.n} · {w.level}
@@ -377,9 +427,14 @@ function JourneyMap({ j, c }: { j: Journey; c: CourseDetail }) {
                     {pro ? (hasPro ? "In your plan" : "Pro") : "Free"}
                   </span>
                 </div>
-                <h3 id={`week-${w.n}`} className="mt-1.5 text-[19px] font-semibold leading-snug">
+                <h3 id={`week-${w.n}`} className={cn("mt-1.5 text-[19px] font-semibold leading-snug", w.optional && "text-[var(--lv2-ink-2)]")}>
                   {w.title}
                 </h3>
+                {w.optional && (
+                  <p className="lv2-mono mt-1 inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-wide text-[var(--lv2-muted)]">
+                    <Scissors aria-hidden size={12} /> Optional · cut for your deadline
+                  </p>
+                )}
                 {cw?.summary && <p className={cn("mt-1 text-[14px] leading-relaxed", isCurrent ? "text-[#c6c2b4]" : "text-[var(--lv2-ink-2)]")}>{cw.summary}</p>}
                 {!w.lessons.length && cw?.objectives.length ? (
                   <details className="group mt-2 text-[14px]">
@@ -451,6 +506,7 @@ const STATE_WORD: Record<MapLesson["state"], string> = {
   open: "Open",
   locked: "Locked",
   skipped: "Skipped: you know this",
+  optional: "Optional: cut for your deadline",
 };
 
 function MapNode({ r, off }: { r: Row; off: number }) {
@@ -459,6 +515,8 @@ function MapNode({ r, off }: { r: Row; off: number }) {
   const right = off <= 0;
   const labelPos = right ? { left: `calc(${x}% + 48px)`, right: 0 } : { right: `calc(${100 - x}% + 48px)`, left: 0 };
   const state = r.kind === "lesson" ? r.l.state : r.kind === "ghost" ? "locked" : r.state;
+  // Cut from this learner's short path: muted, still openable.
+  const optional = r.kind === "lesson" ? r.l.state === "optional" : Boolean(r.optional);
   const current = state === "current";
   const size = current ? 80 : r.kind === "checkpoint" ? 70 : 64;
   const shape = r.kind === "checkpoint" ? "rounded-[22px]" : "rounded-full";
@@ -473,7 +531,9 @@ function MapNode({ r, off }: { r: Row; off: number }) {
             : "border-[var(--lv2-ink)] bg-[var(--lv2-card)] text-[var(--lv2-ink)] shadow-[0_5px_0_var(--lv2-ink)]"
           : state === "skipped"
             ? "border-dashed border-[var(--lv2-ink-2)] bg-[rgb(var(--lv2-volt-rgb)/0.35)] text-[var(--lv2-ink)]"
-            : "border-[var(--lv2-line-strong)] bg-[var(--lv2-paper-2)] text-[var(--lv2-muted)] shadow-[0_4px_0_var(--lv2-line-strong)]";
+            : state === "optional"
+              ? "border-dashed border-[var(--lv2-line-strong)] bg-[var(--lv2-card)] text-[var(--lv2-ink-2)]"
+              : "border-[var(--lv2-line-strong)] bg-[var(--lv2-paper-2)] text-[var(--lv2-muted)] shadow-[0_4px_0_var(--lv2-line-strong)]";
   const icon =
     state === "done" ? (
       <Check aria-hidden size={28} strokeWidth={3.2} />
@@ -492,7 +552,9 @@ function MapNode({ r, off }: { r: Row; off: number }) {
   const meta =
     r.kind === "lesson"
       ? `${r.l.week}.${r.l.n} · ${
-          state === "skipped"
+          state === "optional"
+            ? "Optional · cut for your deadline"
+            : state === "skipped"
             ? "You know it"
             : r.l.lock === "signin"
               ? "Free account"
@@ -505,14 +567,24 @@ function MapNode({ r, off }: { r: Row; off: number }) {
       : r.kind === "checkpoint"
         ? state === "done"
           ? "Passed"
-          : "Drills, lab, real task"
-        : "Lessons, then a checkpoint";
+          : optional
+            ? "Optional · cut for your deadline"
+            : "Drills, lab, real task"
+        : optional
+          ? "Optional · cut for your deadline"
+          : "Lessons, then a checkpoint";
   const href = r.kind === "lesson" ? r.l.href : r.kind === "checkpoint" ? r.href : null;
   // A lesson locked only by sign-in still opens: its page asks for the free account.
-  const linkable = href && (state !== "locked" || (r.kind === "lesson" && r.l.lock === "signin"));
+  const linkable = href && (state === "optional" && r.kind === "lesson" ? !r.l.lock || r.l.lock === "signin" : state !== "locked" || (r.kind === "lesson" && r.l.lock === "signin"));
   const node = (
     <span
-      className={cn("relative grid place-items-center border-[3px] transition-transform", shape, tone, linkable && "group-hover:-translate-y-0.5 group-active:translate-y-[3px] group-active:shadow-none")}
+      className={cn(
+        "relative grid place-items-center border-[3px] transition-transform",
+        shape,
+        tone,
+        optional && state !== "optional" && "opacity-55",
+        linkable && "group-hover:-translate-y-0.5 group-active:translate-y-[3px] group-active:shadow-none",
+      )}
       style={{ width: size, height: size }}
     >
       {current && <span data-pulse aria-hidden className="absolute -inset-2 rounded-full border-[3px] border-[var(--lv2-ember)]" />}
@@ -530,7 +602,7 @@ function MapNode({ r, off }: { r: Row; off: number }) {
         {node}
       </span>
       <span className={cn("absolute top-1/2 -translate-y-1/2", right ? "text-left" : "text-right")} style={labelPos}>
-        <span className={cn("block text-[15px] font-semibold leading-snug [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden", state === "locked" ? "text-[var(--lv2-muted)]" : "text-[var(--lv2-ink)]", linkable && "group-hover:underline")}>
+        <span className={cn("block text-[15px] font-semibold leading-snug [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden", state === "locked" || optional ? "text-[var(--lv2-ink-2)]" : "text-[var(--lv2-ink)]", linkable && "group-hover:underline")}>
           {title}
         </span>
         {meta && <span className="lv2-mono mt-0.5 block text-[10.5px] uppercase tracking-wide text-[var(--lv2-muted)]">{meta}</span>}

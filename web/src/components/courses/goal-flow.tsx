@@ -4,10 +4,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { AnimatePresence, m } from "motion/react";
-import { ArrowLeft, ArrowRight, Check, Clock, CornerDownLeft, Flag, Loader2, PenLine, Play, RotateCcw, Sparkles, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarClock, Check, ChevronRight, Clock, CornerDownLeft, Flag, Loader2, PenLine, Play, RotateCcw, Scissors, Sparkles, Volume2, VolumeX, X } from "lucide-react";
 import { useCoachUser } from "@/lib/session";
 import { LANGUAGES } from "@/lib/lang";
-import type { CheckQuestion, CheckResult, GoalAnswers, GoalProfile, Journey, Plan } from "@/lib/courses/types";
+import type { CheckQuestion, CheckResult, CutPreview, GoalAnswers, GoalProfile, Journey, Plan } from "@/lib/courses/types";
 import { cn } from "@/lib/utils";
 import { Orb } from "@/components/v2/learn/tutor/orb";
 import { GoalApiError, journeyCall } from "./journey";
@@ -373,7 +373,7 @@ export function GoalFlow({
               />
             )}
             {step.k === "scored" && <Scored result={step.result} j={j} onNext={() => void writePlan()} />}
-            {step.k === "plan" && j.plan && <PlanReveal j={j} plan={j.plan} slug={slug} onClose={onClose} onWhen={replan} />}
+            {step.k === "plan" && j.plan && <PlanReveal j={j} plan={j.plan} slug={slug} onClose={onClose} onWhen={replan} onJourney={update} />}
             {step.k === "plan" && !j.plan && <Busy label="plan" />}
             {step.k === "error" && (
               <Frame kicker="Hmm" title="That didn't work." help={step.message}>
@@ -1145,7 +1145,21 @@ function Scored({ result, j, onNext }: { result: CheckResult; j: Journey; onNext
 
 const whenOf = (p: GoalProfile) => `${SLOTS.find((s) => s.v === p.slot)?.label ?? "Evening"}s, ${p.minutesPerDay} minutes a day`;
 
-function PlanReveal({ j, plan, slug, onClose, onWhen }: { j: Journey; plan: Plan; slug: string; onClose: () => void; onWhen: (p: GoalProfile) => Promise<void> }) {
+function PlanReveal({
+  j,
+  plan,
+  slug,
+  onClose,
+  onWhen,
+  onJourney,
+}: {
+  j: Journey;
+  plan: Plan;
+  slug: string;
+  onClose: () => void;
+  onWhen: (p: GoalProfile) => Promise<void>;
+  onJourney: (j: Journey) => void;
+}) {
   const user = useCoachUser();
   const [editWhen, setEditWhen] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -1154,10 +1168,14 @@ function PlanReveal({ j, plan, slug, onClose, onWhen }: { j: Journey; plan: Plan
   // The next lesson needs a free account: the button signs in first, then opens it.
   const nextLesson = j.weeks.flatMap((w) => w.lessons).find((l) => l.href === j.next?.href);
   const needsAccount = user === null && nextLesson?.lock === "signin";
-  const finish = plan.tight && plan.finishDate ? new Date(`${plan.finishDate.slice(0, 10)}T12:00:00`) : null;
   const goal = new Date(`${plan.goalDate.slice(0, 10)}T12:00:00`);
   const goalText = Number.isNaN(goal.getTime()) ? "" : goal.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
   const changeWhen = (patch: Partial<GoalProfile>) => profile && setProfile({ ...profile, ...patch });
+  // A new journey from the deadline choice: the profile's date may have moved.
+  const onDeadline = (next: Journey) => {
+    if (next.profile) setProfile(next.profile);
+    onJourney(next);
+  };
   const doneWhen = async () => {
     setEditWhen(false);
     setConfirmed(true);
@@ -1180,7 +1198,7 @@ function PlanReveal({ j, plan, slug, onClose, onWhen }: { j: Journey; plan: Plan
           <p className="lv2-mono inline-flex items-center gap-1.5 text-[12px] uppercase tracking-[0.14em] text-[var(--lv2-ember)]">
             <Sparkles aria-hidden size={13} /> Your plan
           </p>
-          <h2 id="goal-step-title" tabIndex={-1} className="heyy-display mt-3 text-[clamp(2.6rem,8.4vw,4.8rem)] leading-[1.06] focus:outline-none">
+          <h2 id="goal-step-title" tabIndex={-1} className="heyy-display mt-3 text-balance text-[clamp(2.4rem,7.4vw,4.4rem)] leading-[1.04] focus:outline-none">
             {plan.headline}
           </h2>
           {goalText && (
@@ -1188,9 +1206,18 @@ function PlanReveal({ j, plan, slug, onClose, onWhen }: { j: Journey; plan: Plan
               <Flag aria-hidden size={14} /> Goal date: {goalText}
             </p>
           )}
-          {finish && !Number.isNaN(finish.getTime()) && (
-            <p className="mt-2 text-[14px] text-[var(--lv2-muted)]">At {profile?.minutesPerDay ?? 10} minutes a day you finish on {finish.toLocaleDateString("en-IN", { day: "numeric", month: "long" })}.</p>
-          )}
+          {plan.tight && profile?.deadline && plan.finishDate && !plan.trim ? (
+            <TightChoice slug={slug} deadline={profile.deadline} finish={plan.finishDate} minutes={profile.minutesPerDay} onJourney={onDeadline} />
+          ) : plan.trim ? (
+            <section aria-label="Your short path" className="mt-6 rounded-[22px] border border-[var(--lv2-line)] bg-[var(--lv2-card)] p-5">
+              <p className="lv2-mono inline-flex items-center gap-1.5 text-[11px] uppercase tracking-[0.14em] text-[var(--lv2-ember)]">
+                <Scissors aria-hidden size={13} /> Short path
+              </p>
+              <p className="mt-2 text-[17px] font-semibold leading-snug">{plan.trim.summary}</p>
+              {plan.trim.means && <p className="mt-1 text-[15px] leading-relaxed text-[var(--lv2-ink-2)]">{plan.trim.means}</p>}
+              <p className="mt-2 text-[13.5px] text-[var(--lv2-muted)]">Cut lessons stay open as optional. You can restore the full course from the course page.</p>
+            </section>
+          ) : null}
         </div>
 
         {plan.because.length > 0 && (
@@ -1319,7 +1346,7 @@ function PlanReveal({ j, plan, slug, onClose, onWhen }: { j: Journey; plan: Plan
                 {plan.milestones.map((ms, k) => {
                   const by = new Date(`${ms.by.slice(0, 10)}T12:00:00`);
                   return (
-                    <li key={ms.week} className="relative flex gap-4 pb-4 last:pb-0">
+                    <li key={ms.week} className={cn("relative flex gap-4 pb-4 last:pb-0", ms.optional && "opacity-60")}>
                       {k < plan.milestones.length - 1 && <span aria-hidden className="absolute left-[15px] top-8 h-[calc(100%-24px)] w-[2px] bg-[var(--lv2-line-strong)]" />}
                       <span className={cn("lv2-mono relative grid h-8 w-8 shrink-0 place-items-center rounded-full border-2 border-[var(--lv2-ink)] text-[12px] font-semibold", k === 0 ? "bg-[var(--lv2-ember)] text-white" : "bg-[var(--lv2-card)]")}>
                         {ms.week}
@@ -1328,7 +1355,7 @@ function PlanReveal({ j, plan, slug, onClose, onWhen }: { j: Journey; plan: Plan
                         <span className="block text-[15.5px] font-semibold leading-snug">{ms.title}</span>
                         <span className="lv2-mono block text-[11px] uppercase text-[var(--lv2-muted)]">
                           Week {ms.week}
-                          {Number.isNaN(by.getTime()) ? "" : ` · by ${by.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}
+                          {ms.optional ? " · Optional · cut for your deadline" : Number.isNaN(by.getTime()) ? "" : ` · by ${by.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}
                         </span>
                       </span>
                     </li>
@@ -1350,3 +1377,154 @@ function PlanReveal({ j, plan, slug, onClose, onWhen }: { j: Journey; plan: Plan
     </div>
   );
 }
+
+/* ── A tight date: move the goal, or keep the date with a short path ── */
+
+const shortDay = (iso: string | null | undefined) => {
+  const d = iso ? new Date(`${iso.slice(0, 10)}T12:00:00`) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "";
+};
+type CutStep = { k: "idle" } | { k: "busy"; what: "move" | "preview" | "confirm"; cut?: CutPreview } | { k: "preview"; cut: CutPreview } | { k: "error"; message: string; cut?: CutPreview };
+const BUSY_WORDS = { move: "Moving your goal…", preview: "Working out what to cut…", confirm: "Cutting your path down…" } as const;
+
+/**
+ * The tight callout above the two choices. "Move my goal" sets the date to the finish date. "Keep" shows what a short
+ * path keeps and cuts; only "Cut it down for me" stores it, for this learner only.
+ */
+function TightChoice({ slug, deadline, finish, minutes, onJourney }: { slug: string; deadline: string; finish: string; minutes: number; onJourney: (j: Journey) => void }) {
+  const [s, setS] = useState<CutStep>({ k: "idle" });
+  const panel = useRef<HTMLDivElement>(null);
+  const cut = s.k === "preview" ? s.cut : s.k === "busy" || s.k === "error" ? s.cut : undefined;
+  useEffect(() => {
+    if (s.k === "preview") panel.current?.focus();
+  }, [s.k]);
+  const post = (body: object) => journeyCall<{ journey?: Journey; cut?: CutPreview }>(slug, "/goal/plan/deadline", { method: "POST", body });
+  const move = async () => {
+    setS({ k: "busy", what: "move", cut });
+    try {
+      const r = await post({ choice: "move" });
+      if (r.journey) onJourney(r.journey);
+    } catch (e) {
+      setS({ k: "error", message: errorText(e), cut });
+    }
+  };
+  const preview = async () => {
+    setS({ k: "busy", what: "preview" });
+    try {
+      const r = await post({ choice: "keep", preview: true });
+      setS(r.cut ? { k: "preview", cut: r.cut } : { k: "error", message: "We could not work out a short path. Try again." });
+    } catch (e) {
+      setS({ k: "error", message: errorText(e) });
+    }
+  };
+  const confirm = async (c: CutPreview) => {
+    setS({ k: "busy", what: "confirm", cut: c });
+    try {
+      const r = await post({ choice: "keep", confirm: true, key: c.key });
+      if (r.journey) onJourney(r.journey);
+    } catch (e) {
+      setS({ k: "error", message: errorText(e), cut: c });
+    }
+  };
+  const busy = s.k === "busy";
+  const moveBtn = (
+    <button type="button" onClick={() => void move()} disabled={busy} className={cn(BTN, "h-auto min-h-12 bg-[var(--lv2-ember)] py-2.5 text-white hover:bg-[var(--lv2-ink)] hover:text-[var(--lv2-paper)]")}>
+      {busy && s.what === "move" ? <Loader2 aria-hidden size={17} className="animate-spin" /> : <CalendarClock aria-hidden size={17} />} Move my goal to {shortDay(cut?.fullFinish ?? finish)}
+    </button>
+  );
+  return (
+    <section aria-labelledby="tight-title" className="mt-6 rounded-[22px] border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] p-5 shadow-[0_5px_0_var(--lv2-ink)]">
+      <p className="lv2-mono inline-flex items-center gap-1.5 text-[11px] uppercase tracking-[0.14em] text-[var(--lv2-ember)]">
+        <Clock aria-hidden size={13} /> Your date
+      </p>
+      <h3 id="tight-title" className="mt-2 text-[19px] font-semibold leading-snug text-[var(--lv2-ink)]">
+        {shortDay(deadline)} is tight. At {minutes} minutes a day you finish on {shortDay(finish)}.
+      </h3>
+      <p className="mt-1 text-[13.5px] text-[var(--lv2-muted)]">Ambitious. We respect that. Pick one:</p>
+
+      {cut ? (
+        <div ref={panel} tabIndex={-1} role="region" aria-label="What a short path keeps" className="mt-4 rounded-[18px] border border-[var(--lv2-line)] bg-[var(--lv2-paper-2)] p-4 focus:outline-none">
+          <p className="text-[16.5px] font-semibold leading-snug text-[var(--lv2-ink)]">{cut.summary}</p>
+          {cut.fits ? (
+            <>
+              <SkipLine cut={cut} />
+              {cut.means && <p className="mt-2 text-[15px] leading-relaxed text-[var(--lv2-ink)]">{cut.means}</p>}
+              <p className="mt-2 text-[13.5px] text-[var(--lv2-muted)]">
+                You finish on {shortDay(cut.finishDate)}. Cut lessons stay open as optional. You can restore the full course later.
+              </p>
+              <details className="group mt-3">
+                <summary className="lv2-mono inline-flex cursor-pointer list-none items-center gap-1 text-[11px] uppercase tracking-wide text-[var(--lv2-ink-2)] hover:text-[var(--lv2-ink)]">
+                  <ChevronRight aria-hidden size={13} className="transition group-open:rotate-90" /> See it week by week
+                </summary>
+                <ul className="mt-2 space-y-2">
+                  {cut.weeks.map((w) => (
+                    <li key={w.n} className={cn("rounded-[14px] border border-[var(--lv2-line)] bg-[var(--lv2-card)] p-3", w.mode === "drop" && "opacity-75")}>
+                      <p className="flex items-baseline justify-between gap-3 text-[14.5px] font-semibold leading-snug text-[var(--lv2-ink)]">
+                        <span className="min-w-0">
+                          Week {w.n} · {w.title}
+                        </span>
+                        <span className="lv2-mono shrink-0 text-[10.5px] uppercase text-[var(--lv2-muted)]">
+                          {w.mode === "drop" ? "Optional" : w.mode === "keep" ? "Keep all" : `Keep ${w.kept} of ${w.total}`}
+                        </span>
+                      </p>
+                      {w.cut.length > 0 && (
+                        <ul className="mt-1 space-y-0.5 text-[13.5px] text-[var(--lv2-ink-2)]">
+                          {w.cut.map((c) => (
+                            <li key={c}>Skip {c}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {!w.planned && w.mode !== "keep" && (
+                        <p className="mt-1 text-[13.5px] text-[var(--lv2-ink-2)]">{w.mode === "drop" ? `About ${w.total} lessons. Not written yet.` : `The first ${w.kept} lessons, when they are written.`}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                <button type="button" onClick={() => void confirm(cut)} disabled={busy} className={cn(BTN, BTN_INK)}>
+                  {busy && s.what === "confirm" ? <Loader2 aria-hidden size={17} className="animate-spin" /> : <Scissors aria-hidden size={17} />} Cut it down for me
+                </button>
+                <button type="button" onClick={() => setS({ k: "idle" })} disabled={busy} className={cn(BTN, BTN_GHOST)}>
+                  Back
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="mt-1 text-[14.5px] leading-relaxed text-[var(--lv2-ink-2)]">The first lessons and the capstone alone need more time than that. Move your goal instead.</p>
+              <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                {moveBtn}
+                <button type="button" onClick={() => setS({ k: "idle" })} disabled={busy} className={cn(BTN, BTN_GHOST)}>
+                  Back
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="mt-4 grid gap-2 sm:grid-cols-2">
+          {moveBtn}
+          <button type="button" onClick={() => void preview()} disabled={busy} className={cn(BTN, BTN_GHOST, "h-auto min-h-12 py-2.5")}>
+            {busy && s.what === "preview" ? <Loader2 aria-hidden size={17} className="animate-spin" /> : <Scissors aria-hidden size={17} />} Keep {shortDay(deadline)}
+          </button>
+        </div>
+      )}
+      <p aria-live="polite" className={cn("mt-2 min-h-[1.25rem] text-[13.5px]", s.k === "error" ? "text-[var(--lv2-ember)]" : "text-[var(--lv2-muted)]")}>
+        {s.k === "busy" ? BUSY_WORDS[s.what] : s.k === "error" ? s.message : ""}
+      </p>
+    </section>
+  );
+}
+
+/** "We skip: week 4 (Prioritisation), week 5 (Agile) and 2 lessons of week 1." */
+function SkipLine({ cut }: { cut: CutPreview }) {
+  const parts = [
+    ...cut.weeks.filter((w) => w.mode === "drop").map((w) => `week ${w.n} (${w.title})`),
+    ...cut.weeks.filter((w) => w.mode === "trim").map((w) => `${w.total - w.kept} ${w.total - w.kept === 1 ? "lesson" : "lessons"} of week ${w.n}`),
+  ];
+  if (!parts.length) return null;
+  const text = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return <p className="mt-1 text-[14.5px] leading-relaxed text-[var(--lv2-ink-2)]">We skip: {text}.</p>;
+}
+

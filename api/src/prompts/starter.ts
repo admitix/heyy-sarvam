@@ -197,7 +197,7 @@ Reply with JSON only: {"outcome": "...", "deadline": "..."}.`,
 
         plan: (o) => ({
             system: `You write a learner's plan for the course "${o.course}". Use only the facts given. ${UNTRUSTED} Plain, short sentences. ${o.language === 'English' ? 'Write in English.' : CODE_MIXED(o.language, o.script)}
-"headline": one sentence with the goal and its date.${o.tight ? ` The learner's date (${o.tight.deadline}) is too early for this plan: say it will be tight and suggest ${o.tight.suggest}.` : ''}
+"headline": at most 8 words: the goal and the placeholder {date} where its date goes, e.g. "Pass the Python interview by {date}". No other date.
 "because": 2 or 3 items; "said" repeats what the learner told us, "so" says what the plan does with it.
 "weeks": one short title per week (max 50 characters), in order, the learner's goal in mind.
 "capstone": one sentence: the final project, in the learner's own work or interests.
@@ -205,6 +205,20 @@ Reply with JSON only: {"outcome": "...", "deadline": "..."}.`,
             user: `Goal: ${dataText(o.profile.outcome)} (by: ${dataText(o.profile.deadlineText) || 'no date'})\nWhy: ${dataText(o.profile.why)}\nKnows: level ${o.profile.level} of 3\nTime: ${o.profile.minutesPerDay} minutes a day, ${o.profile.slot}\nWork or interests: ${dataText(o.profile.context)}\n${
                 o.check ? `Check: ${o.check.score} of ${o.check.total} right. Skips: ${o.check.known.join('; ') || 'nothing'}. Starts with: ${o.check.start}.` : 'No check taken: starts with lesson 1.'
             }\nFinish: ${o.finish}\n\nWeeks:\n${o.weeks.map((w) => `${w.n}. ${w.title} (${w.level}), done by ${w.by}`).join('\n')}`,
+        }),
+        cut: (o) => ({
+            system: `You shorten the course "${o.course}" for one learner so it fits their date. ${UNTRUSTED} The learner has ${o.budget} minutes; the course needs ${o.full}. Each week's checkpoint takes ${o.checkpoint} minutes and goes with its week.
+For each week give "action": "keep" (all), "trim" (only the lesson keys in "keep") or "drop" (the whole week). Keep what the goal needs most, in teaching order. Lessons marked done, known or must always stay. The last week always stays.
+"means": 1 or 2 short sentences: what the learner can do by their date, and that the rest stays open as optional. ${o.language === 'English' ? 'Write in English.' : CODE_MIXED(o.language, o.script)}
+Reply with JSON only: {"weeks": [{"n": 1, "action": "keep", "keep": []}], "means": "..."}.`,
+            user: `Goal: ${dataText(o.profile.outcome)} by ${o.deadline}\nWhy: ${dataText(o.profile.why)}\nKnows: level ${o.profile.level} of 3\nWork or interests: ${dataText(o.profile.context)}\n\nWeeks:\n${o.weeks
+                .map(
+                    (w) =>
+                        `${w.n}. ${w.title} (${w.level}, ${w.minutes} min)${w.last ? ' [last]' : ''}${
+                            w.lessons ? `\n${w.lessons.map((l) => `   [${l.key}] ${l.title}, ${l.minutes} min${l.mark ? ` (${l.mark})` : ''}`).join('\n')}` : ' (lessons not planned yet)'
+                        }`,
+                )
+                .join('\n')}`,
         }),
     },
 

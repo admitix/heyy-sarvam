@@ -14,6 +14,7 @@ import {
     MaxLength,
     Min,
     MinLength,
+    ValidateIf,
     ValidateNested,
 } from 'class-validator';
 import { STREAMS } from '../course-ai';
@@ -256,4 +257,21 @@ export class CheckAnswersDto {
     @ValidateNested({ each: true })
     @Type(() => CheckAnswerDto)
     answers: CheckAnswerDto[];
+}
+/**
+ * POST courses/:slug/goal/plan/deadline: {choice: "move"}, {choice: "keep", preview: true} or
+ * {choice: "keep", confirm: true, key: "<the preview's key>"}.
+ */
+export class GoalDeadlineDto {
+    @IsIn(['move', 'keep'])
+    choice: 'move' | 'keep';
+    @ValidateIf((o: GoalDeadlineDto) => o.choice === 'keep' && o.confirm !== true)
+    @Equals(true)
+    preview?: boolean;
+    @ValidateIf((o: GoalDeadlineDto) => o.choice === 'keep' && o.preview !== true)
+    @Equals(true)
+    confirm?: boolean;
+    @ValidateIf((o: GoalDeadlineDto) => o.choice === 'keep' && o.confirm === true)
+    @Matches(/^[a-f0-9]{64}$/)
+    key?: string;
 }

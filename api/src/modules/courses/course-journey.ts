@@ -1,7 +1,9 @@
 import {
+    BadRequestException,
     Body,
     ConflictException,
     Controller,
+    Delete,
     Get,
     HttpCode,
     HttpException,
@@ -46,6 +48,7 @@ import {
     CourseSlugParam,
     GoalAudioParams,
     GoalAudioQuery,
+    GoalDeadlineDto,
     GoalDto,
     GoalHeardDto,
     ISO_DATE,
@@ -94,7 +97,7 @@ export type Plan = {
     goalDate: string;
     headline: string;
     because: { said: string; so: string }[];
-    milestones: { week: number; by: string; title: string }[];
+    milestones: { week: number; by: string; title: string; optional?: boolean }[];
     capstone: string;
     when: string;
     headStartPct: number;
@@ -102,6 +105,48 @@ export type Plan = {
     finishDate: string;
     /** The learner's deadline is earlier than finishDate. */
     tight: boolean;
+    /** This learner's short path, when they kept their date and cut the course to fit (only their row changes). */
+    trim?: PlanTrim | null;
+};
+/** The short path as the plan shows it. */
+export type PlanTrim = {
+    keptLessons: number;
+    totalLessons: number;
+    /** "We keep 14 of 38 lessons and the capstone." */
+    summary: string;
+    /** What the short path means for the goal, in the learner's language. */
+    means: string;
+    droppedWeeks: number[];
+};
+export type CutAction = 'keep' | 'trim' | 'drop';
+/**
+ * What this learner skips to meet their date. Per week: keep (all lessons), trim (only `keys`) or drop (all lessons
+ * and the checkpoint). Keys of weeks not planned at cut time are the estimated "<week>-1".."<week>-5", so a week
+ * written later keeps its first lessons. Stored in this learner's course_goals.plan only.
+ */
+export type TrimRule = { weeks: { n: number; mode: CutAction; keys: string[] }[] };
+/** The plan as stored in course_goals.plan: the public plan, the headline template, the cut rule and the cached cut. */
+export type StoredPlan = Plan & { tpl?: string; rule?: TrimRule | null; cut?: { key: string; raw: unknown } | null };
+/** The answer to "Keep my date": what the short path keeps and cuts. Nothing is stored for the learner yet. */
+export type CutPreview = {
+    /** Send it back with confirm. */
+    key: string;
+    /** False when even the shortest path does not fit; then only "Move my goal" is offered. */
+    fits: boolean;
+    deadline: string;
+    /** When the short path finishes (null when it does not fit). */
+    finishDate: string | null;
+    /** When the full course finishes at this pace. */
+    fullFinish: string;
+    minutesPerDay: number;
+    budgetMinutes: number;
+    keptMinutes: number;
+    fullMinutes: number;
+    keptLessons: number;
+    totalLessons: number;
+    summary: string;
+    means: string;
+    weeks: { n: number; title: string; mode: CutAction; planned: boolean; kept: number; total: number; cut: string[] }[];
 };
 export type MapLesson = {
     key: string;
@@ -109,7 +154,8 @@ export type MapLesson = {
     n: number;
     title: string;
     minutes: number;
-    state: 'done' | 'current' | 'open' | 'locked' | 'skipped';
+    /** optional: cut from this learner's short path; still openable. */
+    state: 'done' | 'current' | 'open' | 'locked' | 'skipped' | 'optional';
     href: string;
     pro: boolean;
     /** Why the lesson can't be opened now (the access policy), or null. */
@@ -125,6 +171,8 @@ export type Journey = {
         title: string;
         level: string;
         ready: boolean;
+        /** The whole week (and its checkpoint) is cut from this learner's short path. */
+        optional: boolean;
         lessons: MapLesson[];
         checkpoint: { href: string; state: 'done' | 'open' | 'locked' };
     }[];
@@ -146,7 +194,30 @@ export type GoalPlanInput = {
     check: { score: number; total: number; known: string[]; start: string } | null;
     weeks: { n: number; title: string; level: string; by: string }[];
     finish: string;
-    tight: { deadline: string; suggest: string } | null;
+    language: string;
+    script: Script;
+};
+export type GoalCutInput = {
+    course: string;
+    profile: Pick<GoalProfile, 'outcome' | 'why' | 'level' | 'minutesPerDay' | 'context'>;
+    /** "10 January 2027" */
+    deadline: string;
+    /** Minutes the learner has before the deadline, and minutes the whole course still needs. */
+    budget: number;
+    full: number;
+    /** Minutes of each week's checkpoint (cut with its week). */
+    checkpoint: number;
+    /** lessons is null for a week not planned yet (`minutes` is then an estimate). */
+    weeks: {
+        n: number;
+        title: string;
+        level: string;
+        summary: string;
+        objectives: string[];
+        minutes: number;
+        last: boolean;
+        lessons: { key: string; title: string; summary: string; minutes: number; mark: 'done' | 'known' | 'must' | '' }[] | null;
+    }[];
     language: string;
     script: Script;
 };
@@ -167,6 +238,11 @@ export function goodDeadline(s: unknown, today: string): string | null {
     if (!isRealDate(s)) return null;
     return s >= today && s <= addDays(today, 5 * 366) ? s : null;
 }
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "19 Feb 2027": the date in the plan headline. */
+export const shortDate = (iso: string) => `${Number(iso.slice(8, 10))} ${SHORT_MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
+/** Calendar days from `from` to `to` (negative when `to` is earlier). */
+export const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 /** "15 March 2027": how a date is given to the plan writer. */
 export const longDate = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
@@ -231,18 +307,247 @@ export function schedule(o: {
     minutesPerDay: number;
     weeks: { n: number; lessons: { key: string; minutes: number }[] }[];
     skip: Set<string>;
-}): { milestones: { week: number; by: string }[]; finish: string } {
+    /** Minutes of a lesson in a week not planned yet (default DEFAULT_LESSON_MINUTES). */
+    avgMinutes?: number;
+    /** Weeks cut from this learner's path: no lessons, no checkpoint, no time. */
+    dropWeeks?: Set<number>;
+}): { milestones: { week: number; by: string; optional?: boolean }[]; finish: string; minutes: number } {
     let total = 0;
     const per = Math.max(1, o.minutesPerDay);
+    const avg = o.avgMinutes && o.avgMinutes > 0 ? o.avgMinutes : DEFAULT_LESSON_MINUTES;
     const milestones = o.weeks.map((w) => {
-        const lessons = w.lessons.length
-            ? w.lessons.filter((l) => !o.skip.has(l.key)).reduce((s, l) => s + (l.minutes > 0 ? l.minutes : DEFAULT_LESSON_MINUTES), 0)
-            : DEFAULT_LESSONS_PER_WEEK * DEFAULT_LESSON_MINUTES;
-        total += lessons + PRACTICE_MINUTES;
+        const dropped = Boolean(o.dropWeeks?.has(w.n));
+        if (!dropped) {
+            const lessons = w.lessons.length
+                ? w.lessons.filter((l) => !o.skip.has(l.key)).reduce((s, l) => s + (l.minutes > 0 ? l.minutes : avg), 0)
+                : DEFAULT_LESSONS_PER_WEEK * avg;
+            total += lessons + PRACTICE_MINUTES;
+        }
         const studyDays = Math.ceil(total / per);
-        return { week: w.n, by: addDays(o.today, Math.max(1, Math.ceil((studyDays * 7) / STUDY_DAYS_PER_WEEK))) };
+        const by = addDays(o.today, Math.max(1, Math.ceil((studyDays * 7) / STUDY_DAYS_PER_WEEK)));
+        return dropped ? { week: w.n, by, optional: true } : { week: w.n, by };
     });
-    return { milestones, finish: milestones.length ? milestones[milestones.length - 1].by : o.today };
+    const kept = milestones.filter((m) => !m.optional);
+    return { milestones, finish: kept.length ? kept[kept.length - 1].by : o.today, minutes: total };
+}
+
+/**
+ * The fit rule: the minutes a learner has before their deadline. Study days are STUDY_DAYS_PER_WEEK of every 7
+ * calendar days (one rest day a week, the same rule as schedule()), so a path fits exactly when schedule() finishes
+ * it on or before the deadline: budget = floor(days from today to the deadline x 6 / 7) x minutes a day.
+ */
+export function fitBudget(today: string, deadline: string, minutesPerDay: number): number {
+    const days = Math.max(0, daysBetween(today, deadline));
+    return Math.floor((days * STUDY_DAYS_PER_WEEK) / 7) * Math.max(1, minutesPerDay);
+}
+
+/** A week as the fit math sees it. A week not planned yet has DEFAULT_LESSONS_PER_WEEK estimated lessons. */
+export type CutWeek = { n: number; title: string; level: string; planned: boolean; lessons: { key: string; title: string; minutes: number }[] };
+
+/**
+ * The outline as weeks of lessons with minutes. A lesson without minutes, and each estimated lesson of a week not
+ * planned yet, counts the course's average lesson length (DEFAULT_LESSON_MINUTES when no lesson has minutes).
+ */
+export function expandWeeks(
+    weeks: { n: number; title: string; level: string }[],
+    lessons: { week: number; n: number; title: string; minutes: number }[],
+): { weeks: CutWeek[]; avg: number } {
+    const timed = lessons.filter((l) => l.minutes > 0);
+    const avg = timed.length ? Math.round(timed.reduce((s, l) => s + l.minutes, 0) / timed.length) : DEFAULT_LESSON_MINUTES;
+    return {
+        avg,
+        weeks: [...weeks]
+            .sort((a, b) => a.n - b.n)
+            .map((w) => {
+                const ls = lessons.filter((l) => l.week === w.n).sort((a, b) => a.n - b.n);
+                return {
+                    n: w.n,
+                    title: w.title,
+                    level: w.level,
+                    planned: ls.length > 0,
+                    lessons: ls.length
+                        ? ls.map((l) => ({ key: lessonKey(w.n, l.n), title: l.title, minutes: l.minutes > 0 ? l.minutes : avg }))
+                        : Array.from({ length: DEFAULT_LESSONS_PER_WEEK }, (_, i) => ({ key: lessonKey(w.n, i + 1), title: '', minutes: avg })),
+                };
+            }),
+    };
+}
+
+/** The lesson the learner is on: the first one at or after the start lesson that is not done or known. */
+export function currentKey(weeks: CutWeek[], skip: Set<string>, start: string): string | null {
+    const all = weeks.flatMap((w) => w.lessons.map((l) => l.key)).filter((k) => !skip.has(k));
+    return all.find((k) => keyOrder(k) >= keyOrder(start)) ?? all[0] ?? null;
+}
+
+/** Is this lesson cut from the learner's short path? */
+export function isOptional(rule: TrimRule | null | undefined, week: number, key: string): boolean {
+    const r = rule?.weeks.find((x) => x.n === week);
+    if (!r || r.mode === 'keep') return false;
+    return r.mode === 'drop' || !r.keys.includes(key);
+}
+
+/** The schedule inputs for a path with a rule: optional lessons take no time, dropped weeks no checkpoint. */
+export function trimmedSkip(weeks: CutWeek[], skip: Set<string>, rule: TrimRule | null | undefined): { skip: Set<string>; dropWeeks: Set<number> } {
+    const out = new Set(skip);
+    for (const w of weeks) for (const l of w.lessons) if (isOptional(rule, w.n, l.key)) out.add(l.key);
+    return { skip: out, dropWeeks: new Set((rule?.weeks ?? []).filter((w) => w.mode === 'drop').map((w) => w.n)) };
+}
+
+export type CutResult = { rule: TrimRule; fits: boolean; minutes: number; kept: number; total: number; dropWeeks: number[] };
+
+/**
+ * The model's proposal made safe. Always kept: lessons done or known (they cost nothing), `mustKeep` (week 1's first
+ * lesson and the lesson the learner is on) with their weeks' checkpoints, and the last week's checkpoint (the
+ * capstone). A week with no kept lesson left is dropped with its checkpoint. While the path is over `budget`, the
+ * lowest-priority lesson goes: lessons of weeks the model trimmed before weeks it kept, later weeks first, a week's
+ * last lessons first. Time left over refills weeks that stay, in teaching order (a dropped week stays dropped). The
+ * order of the path never changes: the rule only marks lessons optional. A week missing in the
+ * proposal is kept; a "trim" week not planned yet keeps its first half. `fits` is false when even the minimum is over.
+ */
+export function enforceCut(o: { weeks: CutWeek[]; proposal: unknown; skip: Set<string>; mustKeep: Set<string>; budget: number }): CutResult {
+    const raw: any[] = Array.isArray((o.proposal as any)?.weeks) ? (o.proposal as any).weeks : [];
+    const action = new Map<number, CutAction>();
+    const picks = new Map<number, Set<string>>();
+    for (const x of raw) {
+        const n = Number(x?.n);
+        const a = ['keep', 'trim', 'drop'].includes(x?.action) ? (x.action as CutAction) : null;
+        if (!Number.isInteger(n) || !a || action.has(n)) continue;
+        action.set(n, a);
+        picks.set(n, new Set(Array.isArray(x?.keep) ? x.keep.map(String) : []));
+    }
+    const last = o.weeks.length ? o.weeks[o.weeks.length - 1].n : -1;
+    const fixed = (k: string) => o.skip.has(k) || o.mustKeep.has(k);
+    const keep = new Set<string>();
+    for (const w of o.weeks) {
+        const a = action.get(w.n) ?? 'keep';
+        const half = Math.ceil(w.lessons.length / 2);
+        w.lessons.forEach((l, i) => {
+            if (fixed(l.key) || a === 'keep' || (a === 'trim' && (w.planned ? picks.get(w.n)!.has(l.key) : i < half))) keep.add(l.key);
+        });
+    }
+    const active = (w: CutWeek) => w.n === last || w.lessons.some((l) => o.mustKeep.has(l.key) || (keep.has(l.key) && !o.skip.has(l.key)));
+    const cost = () =>
+        o.weeks.reduce((s, w) => (active(w) ? s + PRACTICE_MINUTES + w.lessons.reduce((t, l) => t + (keep.has(l.key) && !o.skip.has(l.key) ? l.minutes : 0), 0) : s), 0);
+    const rank = (n: number) => ((action.get(n) ?? 'keep') === 'keep' ? 1 : 0);
+    const order = o.weeks
+        .flatMap((w) => w.lessons.map((l, i) => ({ w, l, i })))
+        .filter((x) => keep.has(x.l.key) && !fixed(x.l.key))
+        .sort((a, b) => rank(a.w.n) - rank(b.w.n) || b.w.n - a.w.n || b.i - a.i);
+    let minutes = cost();
+    for (const x of order) {
+        if (minutes <= o.budget) break;
+        keep.delete(x.l.key);
+        minutes = cost();
+    }
+    // Time left over: lessons the model cut from weeks that stay go back in, in teaching order, while they fit.
+    for (const w of o.weeks) {
+        if (!active(w)) continue;
+        for (const l of w.lessons) {
+            if (keep.has(l.key) || minutes + l.minutes > o.budget) continue;
+            keep.add(l.key);
+            minutes = cost();
+        }
+    }
+    let kept = 0;
+    const weeks = o.weeks.map((w) => {
+        const on = active(w);
+        const keys = on ? w.lessons.filter((l) => keep.has(l.key)).map((l) => l.key) : [];
+        kept += on ? keys.length : w.lessons.filter((l) => o.skip.has(l.key)).length;
+        return { n: w.n, mode: (!on ? 'drop' : keys.length === w.lessons.length ? 'keep' : 'trim') as CutAction, keys };
+    });
+    return {
+        rule: { weeks },
+        fits: minutes <= o.budget,
+        minutes,
+        kept,
+        total: o.weeks.reduce((s, w) => s + w.lessons.length, 0),
+        dropWeeks: weeks.filter((w) => w.mode === 'drop').map((w) => w.n),
+    };
+}
+
+/** "We keep 14 of 38 lessons and the capstone." */
+export const cutSummary = (kept: number, total: number) => `We keep ${kept} of ${total} lessons and the capstone.`;
+
+/** The preview of a cut, from the enforced result. */
+export function cutPreview(
+    weeks: CutWeek[],
+    r: CutResult,
+    o: { key: string; deadline: string; finish: string | null; fullFinish: string; minutesPerDay: number; budget: number; full: number; means: string },
+): CutPreview {
+    return {
+        key: o.key,
+        fits: r.fits,
+        deadline: o.deadline,
+        finishDate: r.fits ? o.finish : null,
+        fullFinish: o.fullFinish,
+        minutesPerDay: o.minutesPerDay,
+        budgetMinutes: o.budget,
+        keptMinutes: r.minutes,
+        fullMinutes: o.full,
+        keptLessons: r.kept,
+        totalLessons: r.total,
+        summary: r.fits ? cutSummary(r.kept, r.total) : `Even the shortest path does not fit by ${shortDate(o.deadline)}.`,
+        means: o.means,
+        weeks: weeks.map((w) => {
+            const rw = r.rule.weeks.find((x) => x.n === w.n)!;
+            const cut = w.lessons.filter((l) => isOptional(r.rule, w.n, l.key));
+            return {
+                n: w.n,
+                title: w.title,
+                mode: rw.mode,
+                planned: w.planned,
+                kept: w.lessons.length - cut.length,
+                total: w.lessons.length,
+                cut: w.planned ? cut.map((l) => `${l.key.replace('-', '.')} ${l.title}`) : [],
+            };
+        }),
+    };
+}
+
+/**
+ * The plan headline: the model's short template with "{date}" set to the plan's date ("Lead AI Engineer by 19 Feb
+ * 2027"). Without a usable template: the goal and the date.
+ */
+export function renderHeadline(tpl: string, date: string, outcome: string): string {
+    const d = shortDate(date);
+    const t = clean(tpl, 120);
+    if (t.includes('{date}') && t.length <= 90) return t.split('{date}').join(d);
+    return `${clean(outcome, 80) || 'Your goal'}: ${d}`;
+}
+
+/**
+ * The plan with new dates: milestones (titles kept), finish date, tight, goal date and headline, for the profile's
+ * deadline and the learner's rule. The headline shows the date the plan really meets: the deadline when it fits,
+ * otherwise the finish date (the tight callout then offers both choices).
+ */
+export function restamp(
+    plan: StoredPlan,
+    o: { profile: GoalProfile; milestones: { week: number; by: string; optional?: boolean }[]; finish: string; weeks: { n: number; title: string }[]; rule: TrimRule | null; trim: PlanTrim | null },
+): StoredPlan {
+    const goalDate = o.profile.deadline ?? o.finish;
+    const tight = Boolean(o.profile.deadline && o.profile.deadline < o.finish);
+    return {
+        ...plan,
+        goalDate,
+        finishDate: o.finish,
+        tight,
+        headline: renderHeadline(plan.tpl ?? '', tight ? o.finish : goalDate, o.profile.outcome),
+        milestones: o.milestones.map((m) => ({
+            week: m.week,
+            by: m.by,
+            title: plan.milestones.find((x) => x.week === m.week)?.title || o.weeks.find((w) => w.n === m.week)?.title || `Week ${m.week}`,
+            ...(m.optional ? { optional: true } : {}),
+        })),
+        rule: o.rule,
+        trim: o.trim,
+    };
+}
+
+/** The plan as the learner gets it: no template, rule or cached cut. */
+export function publicPlan(p: StoredPlan | null | undefined): Plan | null {
+    if (!p) return null;
+    const { tpl: _t, rule: _r, cut: _c, ...plan } = p;
+    return { ...plan, trim: plan.trim ?? null };
 }
 
 /** The head start the plan shows: 5% for the interview and the check, up to 12% with known week-1 lessons. */
@@ -263,18 +568,22 @@ export type JourneyInput = {
     profile: GoalProfile | null;
     check: CheckResult | null;
     plan: Plan | null;
+    /** This learner's short path (StoredPlan.rule), or none. */
+    rule?: TrimRule | null;
 };
 
 /**
  * The journey map. Each lesson is, in this order: done; skipped (known in the check; still openable); current (the
- * first lesson at or after the start lesson that is neither done nor skipped); locked (the access policy says no:
- * not written yet, sign in or Pro); otherwise open. `next` is the one "Continue" button.
+ * first lesson at or after the start lesson that is neither done, skipped nor optional); optional (cut from this
+ * learner's short path; still openable); locked (the access policy says no: not written yet, sign in or Pro);
+ * otherwise open. `next` is the one "Continue" button. Progress, `next` and the finish follow the kept path.
  */
 export function buildJourney(x: JourneyInput): Journey {
     const known = new Set(x.check?.known ?? []);
     const start = keyOrder(x.check?.startLesson ?? '1-1');
     const ordered = [...x.lessons].sort((a, b) => a.week * 1000 + a.n - (b.week * 1000 + b.n));
-    const free = ordered.filter((l) => !x.done.has(lessonKey(l.week, l.n)) && !known.has(lessonKey(l.week, l.n)));
+    const optional = (l: { week: number; n: number }) => isOptional(x.rule, l.week, lessonKey(l.week, l.n));
+    const free = ordered.filter((l) => !x.done.has(lessonKey(l.week, l.n)) && !known.has(lessonKey(l.week, l.n)) && !optional(l));
     const current = free.find((l) => l.week * 1000 + l.n >= start) ?? free[0] ?? null;
     const curKey = current ? lessonKey(current.week, current.n) : null;
     const href = (l: { week: number; slug: string }) => `/c/${x.course.slug}/${l.week}/${l.slug}`;
@@ -292,7 +601,9 @@ export function buildJourney(x: JourneyInput): Journey {
                           ? 'skipped'
                           : key === curKey
                             ? 'current'
-                            : l.lock
+                            : optional(l)
+                              ? 'optional'
+                              : l.lock
                               ? 'locked'
                               : 'open';
                     return { key, week: l.week, n: l.n, title: l.title, minutes: l.minutes, state, href: href(l), pro: l.pro, lock: l.lock };
@@ -302,12 +613,19 @@ export function buildJourney(x: JourneyInput): Journey {
                 href: `/c/${x.course.slug}/${w.n}/practice`,
                 state: (x.checkpointsDone.has(w.n) ? 'done' : ready && x.checkpointAllowed.has(w.n) ? 'open' : 'locked') as 'done' | 'open' | 'locked',
             };
-            return { n: w.n, title: w.title, level: w.level, ready, lessons, checkpoint };
+            const optionalWeek = x.rule?.weeks.find((r) => r.n === w.n)?.mode === 'drop';
+            return { n: w.n, title: w.title, level: w.level, ready, optional: optionalWeek, lessons, checkpoint };
         });
 
-    const total = weeks.reduce((s, w) => s + (w.lessons.length || DEFAULT_LESSONS_PER_WEEK), 0);
-    const covered = ordered.filter((l) => x.done.has(lessonKey(l.week, l.n)) || known.has(lessonKey(l.week, l.n))).length;
-    const allCheckpoints = weeks.length >= x.course.weeks && weeks.length > 0 && weeks.every((w) => w.checkpoint.state === 'done');
+    // A week not planned yet counts its estimated lessons that the short path keeps.
+    const estimate = (n: number) => {
+        const r = x.rule?.weeks.find((w) => w.n === n);
+        return !r || r.mode === 'keep' ? DEFAULT_LESSONS_PER_WEEK : r.mode === 'drop' ? 0 : r.keys.length;
+    };
+    const total = weeks.reduce((s, w) => s + (w.lessons.length ? w.lessons.filter((l) => l.state !== 'optional').length : estimate(w.n)), 0);
+    const covered = ordered.filter((l) => !optional(l) && (x.done.has(lessonKey(l.week, l.n)) || known.has(lessonKey(l.week, l.n)))).length;
+    const kept = weeks.filter((w) => !w.optional);
+    const allCheckpoints = weeks.length >= x.course.weeks && kept.length > 0 && kept.every((w) => w.checkpoint.state === 'done');
     const allLessons = weeks.length >= x.course.weeks && weeks.length > 0 && weeks.every((w) => w.lessons.length > 0) && !free.length;
     const frac = total ? covered / total : 0;
     const head = x.plan?.headStartPct ?? 0;
@@ -316,7 +634,7 @@ export function buildJourney(x: JourneyInput): Journey {
     let next: Journey['next'] = null;
     if (current) next = { href: href(current), label: x.done.size ? 'Continue' : `Start lesson ${current.week}.${current.n}` };
     else {
-        const cp = weeks.find((w) => w.checkpoint.state === 'open');
+        const cp = kept.find((w) => w.checkpoint.state === 'open');
         if (cp) next = { href: cp.checkpoint.href, label: `Week ${cp.n} checkpoint` };
     }
     return {
@@ -457,9 +775,9 @@ const SLOT_WORDS: Record<GoalProfile['slot'], string> = { morning: 'Mornings', a
 export function tidyPlan(
     raw: any,
     o: { weeks: { n: number; title: string; by: string }[]; goalDate: string; finish: string; tight: boolean; headStartPct: number; profile: GoalProfile },
-): Plan {
-    const headline = clean(raw?.headline, 220);
-    if (!headline) throw new Error('plan: no headline');
+): StoredPlan {
+    const tpl = clean(raw?.headline, 120);
+    if (!tpl) throw new Error('plan: no headline');
     const titles: unknown[] = Array.isArray(raw?.weeks) ? raw.weeks : [];
     const because = (Array.isArray(raw?.because) ? raw.because : [])
         .map((b: any) => ({ said: clean(b?.said, 160), so: clean(b?.so, 160) }))
@@ -467,7 +785,8 @@ export function tidyPlan(
         .slice(0, 3);
     return {
         goalDate: o.goalDate,
-        headline,
+        headline: renderHeadline(tpl, o.tight ? o.finish : o.goalDate, o.profile.outcome),
+        tpl,
         because,
         milestones: o.weeks.map((w, i) => ({ week: w.n, by: w.by, title: clean(titles[i], 60) || w.title })),
         capstone: clean(raw?.capstone, 260),
@@ -475,6 +794,7 @@ export function tidyPlan(
         headStartPct: o.headStartPct,
         finishDate: o.finish,
         tight: o.tight,
+        trim: null,
     };
 }
 
@@ -487,6 +807,10 @@ const HEARD_SCHEMA = obj({ outcome: str, deadline: str });
 const checkSchema = (keys: string[]) =>
     obj({ questions: { type: 'array', items: obj({ q: str, options: strs, answer: { type: 'integer' }, lesson: { type: 'string', enum: keys } }) } });
 const TRANSLATED_CHECK_SCHEMA = obj({ questions: { type: 'array', items: obj({ id: str, q: str, options: strs }) } });
+const CUT_SCHEMA = obj({
+    weeks: { type: 'array', items: obj({ n: { type: 'integer' }, action: { type: 'string', enum: ['keep', 'trim', 'drop'] }, keep: strs }) },
+    means: str,
+});
 const PLAN_SCHEMA = obj({ headline: str, because: { type: 'array', items: obj({ said: str, so: str }) }, weeks: strs, capstone: str, when: str });
 
 /** One JSON call billed to 'courses', asked once more when the answer is empty or not JSON. */
@@ -535,16 +859,20 @@ type CourseRow = {
     weeks_planned: number;
     goal_check: Record<string, { questions: StoredQuestion[] | CheckQuestion[]; at: string }> | null;
 };
-type WeekRow = { n: number; title: string; level: string; status: string };
+type WeekRow = { n: number; title: string; level: string; status: string; summary: string; objectives: string[] };
 type LessonRow = { id: string; week: number; n: number; slug: string; title: string; summary: string; objectives: string[]; minutes: number; status: string };
-type GoalRow = { id: string; profile: GoalProfile; check_result: CheckResult | null; plan: Plan | null; plan_key: string | null };
+type GoalRow = { id: string; profile: GoalProfile; check_result: CheckResult | null; plan: StoredPlan | null; plan_key: string | null };
 
 /** goal_check's key for a language: "en" holds the answers; others are "<code>" (native script) or "<code>-l". */
 const checkKey = (lang: string, script: Script) => (lang === 'en-IN' ? 'en' : script === 'latin' ? `${lang}-l` : lang);
 /** The clips already made for a course's check (goal_check.audio; never a checkKey, which always has a language). */
 const audioMapOf = (gc: CourseRow['goal_check']): CheckAudioMap => ((gc as { audio?: CheckAudioMap } | null)?.audio ?? {}) as CheckAudioMap;
 const apiBase = () => (process.env.API_PUBLIC_URL || readClarifyConfig().publicApiBase).replace(/\/+$/, '');
-const PLAN_VERSION = 1;
+/** 2: the headline is a short template with {date}; the deadline is not in the plan key (the code dates it). */
+const PLAN_VERSION = 2;
+const CUT_VERSION = 1;
+/** Cut from the course: the profile without its date, which only the code uses. */
+const undated = (p: GoalProfile) => ({ ...p, deadline: undefined, deadlineText: undefined });
 
 @Injectable()
 export class CourseJourneyService {
@@ -569,7 +897,7 @@ export class CourseJourneyService {
     }
 
     private async outline(courseId: string): Promise<{ weeks: WeekRow[]; lessons: LessonRow[] }> {
-        const weeks = await this.db.query(`SELECT n, title, level, status FROM course_weeks WHERE course_id = $1 ORDER BY n`, [courseId]);
+        const weeks = await this.db.query(`SELECT n, title, level, status, summary, objectives FROM course_weeks WHERE course_id = $1 ORDER BY n`, [courseId]);
         const lessons = await this.db.query(
             `SELECT l.id, w.n AS week, l.n, l.slug, l.title, l.summary, l.objectives, l.minutes, l.status
              FROM course_lessons l JOIN course_weeks w ON w.id = l.week_id WHERE l.course_id = $1 ORDER BY w.n, l.n`,
@@ -883,7 +1211,7 @@ export class CourseJourneyService {
             .update(
                 JSON.stringify({
                     v: PLAN_VERSION,
-                    profile,
+                    profile: undated(profile),
                     check,
                     script,
                     weeks: weeks.map((w) => [w.n, w.title, w.level]),
@@ -896,10 +1224,7 @@ export class CourseJourneyService {
         const today = istToday();
         const done = await this.doneKeys(viewer.id, c.id, lessons);
         const skip = new Set([...done, ...(check?.known ?? [])]);
-        const byWeek = weeks.map((w) => ({
-            n: w.n,
-            lessons: lessons.filter((l) => l.week === w.n).map((l) => ({ key: lessonKey(l.week, l.n), minutes: l.minutes })),
-        }));
+        const { weeks: byWeek } = expandWeeks(weeks, lessons);
         const { milestones, finish } = schedule({ today, minutesPerDay: profile.minutesPerDay, weeks: byWeek, skip });
         const tight = Boolean(profile.deadline && profile.deadline < finish);
         const title = (k: string) => {
@@ -912,12 +1237,11 @@ export class CourseJourneyService {
             check: check ? { score: check.score, total: check.total, known: check.known.map(title), start: title(check.startLesson) } : null,
             weeks: weeks.map((w, i) => ({ n: w.n, title: w.title, level: w.level, by: longDate(milestones[i].by) })),
             finish: longDate(finish),
-            tight: tight && profile.deadline ? { deadline: longDate(profile.deadline), suggest: longDate(finish) } : null,
             language: languageOf(profile.language).name,
             script,
         };
         const used = await this.limits.take('goal', viewer.id);
-        let plan: Plan;
+        let plan: StoredPlan;
         try {
             const r = await goalJson<any>('goal-plan', 'fast', prompts.goal.plan(input), PLAN_SCHEMA, 6000);
             plan = tidyPlan(r.data, {
@@ -933,8 +1257,172 @@ export class CourseJourneyService {
             await this.limits.release(used);
             unavailable(err);
         }
+        // New words for the same learner (the outline grew, say): their short path and cached cut stay.
+        const rule = g.plan?.rule ?? null;
+        if (rule) {
+            const t = trimmedSkip(byWeek, skip, rule);
+            const s = schedule({ today, minutesPerDay: profile.minutesPerDay, weeks: byWeek, ...t });
+            plan = restamp(plan, { profile, milestones: s.milestones, finish: s.finish, weeks, rule, trim: g.plan?.trim ?? null });
+        }
+        plan.cut = g.plan?.cut ?? null;
         await this.db.query(`UPDATE course_goals SET plan = $2, plan_key = $3, updated_at = now() WHERE id = $1`, [g.id, JSON.stringify(plan), planKey]);
         return { journey: await this.journey(viewer, slug) };
+    }
+
+    /** This learner's path as the fit math sees it: the outline with estimates, what is done or known, and today. */
+    private async pathOf(viewer: Viewer, c: CourseRow) {
+        const g = await this.goal(viewer.id, c.id);
+        if (!g) throw new ConflictException('Tell us your goal first.');
+        if (!g.plan) throw new ConflictException('Make your plan first.');
+        const { weeks, lessons } = await this.outline(c.id);
+        const done = await this.doneKeys(viewer.id, c.id, lessons);
+        const skip = new Set([...done, ...(g.check_result?.known ?? [])]);
+        const { weeks: cw } = expandWeeks(weeks, lessons);
+        return { g: g as GoalRow & { plan: StoredPlan }, weeks, lessons, cw, done, skip, today: istToday() };
+    }
+
+    private dated(p: Awaited<ReturnType<CourseJourneyService['pathOf']>>, rule: TrimRule | null) {
+        const t = trimmedSkip(p.cw, p.skip, rule);
+        return schedule({ today: p.today, minutesPerDay: p.g.profile.minutesPerDay, weeks: p.cw, ...t });
+    }
+
+    /**
+     * POST goal/plan/deadline. "move": the deadline becomes the finish date at the learner's pace, the short path (if
+     * any) goes, the plan is dated again. "keep" + preview: what a short path that meets the deadline keeps and cuts
+     * (one fast call, cached in the learner's plan by its inputs; nothing else stored). "keep" + confirm with the
+     * preview's key: the short path is stored in this learner's plan (course_goals.plan.rule) and the plan dated to it.
+     * Only this learner's course_goals row changes; the course is never written.
+     */
+    async deadline(viewer: Viewer, slug: string, dto: GoalDeadlineDto, scriptAsked?: string): Promise<{ journey: Journey } | { cut: CutPreview }> {
+        const c = await this.course(slug);
+        const p = await this.pathOf(viewer, c);
+        const { g } = p;
+        const profile = g.profile;
+        if (dto.choice === 'move') {
+            const full = this.dated(p, null);
+            const moved: GoalProfile = { ...profile, deadline: full.finish, deadlineText: longDate(full.finish) };
+            const plan = restamp(g.plan, { profile: moved, milestones: full.milestones, finish: full.finish, weeks: p.weeks, rule: null, trim: null });
+            await this.db.query(`UPDATE course_goals SET profile = $2, plan = $3, updated_at = now() WHERE id = $1`, [g.id, JSON.stringify(moved), JSON.stringify(plan)]);
+            log.info('goal deadline moved', { course: c.slug, deadline: moved.deadline });
+            return { journey: await this.journey(viewer, slug) };
+        }
+        if (dto.preview && dto.confirm) throw new BadRequestException('Ask for a preview or confirm it, not both.');
+        if (!profile.deadline) throw new ConflictException('Your plan has no date to keep.');
+        if (g.plan.rule) throw new ConflictException('Your path is already cut to fit. Restore the full course first.');
+        const full = this.dated(p, null);
+        if (full.finish <= profile.deadline) throw new ConflictException('Your plan already fits your date.');
+
+        const budget = fitBudget(p.today, profile.deadline, profile.minutesPerDay);
+        const first = p.cw[0]?.lessons[0]?.key;
+        const cur = currentKey(p.cw, p.skip, g.check_result?.startLesson ?? '1-1');
+        const mustKeep = new Set([first, cur].filter((k): k is string => Boolean(k)));
+        const script = scriptFor(profile.language, scriptAsked);
+        const input = this.cutInput(c, p, { budget, full: full.minutes, mustKeep, script });
+        const key = createHash('sha256')
+            .update(JSON.stringify({ v: CUT_VERSION, input, skip: [...p.skip].sort(), must: [...mustKeep].sort() }))
+            .digest('hex');
+        const fullFinish = full.finish;
+        const view = (r: CutResult, means: string) =>
+            cutPreview(p.cw, r, {
+                key,
+                deadline: profile.deadline!,
+                finish: r.fits ? this.dated(p, r.rule).finish : null,
+                fullFinish,
+                minutesPerDay: profile.minutesPerDay,
+                budget,
+                full: full.minutes,
+                means,
+            });
+
+        // Even the shortest path (only what must stay) is over: say so without asking the model.
+        const least = enforceCut({ weeks: p.cw, proposal: { weeks: p.cw.map((w) => ({ n: w.n, action: 'drop', keep: [] })) }, skip: p.skip, mustKeep, budget });
+        if (!least.fits) {
+            if (dto.confirm) throw new ConflictException('Your date is too close for any short path. Move your goal instead.');
+            return { cut: view(least, '') };
+        }
+
+        let raw = g.plan.cut?.key === key ? g.plan.cut.raw : null;
+        if (dto.confirm) {
+            if (dto.key !== key || !raw) throw new ConflictException('Your plan changed. Look at the cut again.');
+        } else if (!raw) {
+            const used = await this.limits.take('goal', viewer.id);
+            try {
+                const r = await goalJson<unknown>('goal-cut', 'fast', prompts.goal.cut(input), CUT_SCHEMA, 8000);
+                raw = r.data;
+                log.info('goal cut proposed', { course: c.slug, lang: profile.language, budget, full: full.minutes, usd: Number(r.usd.toFixed(5)) });
+            } catch (err) {
+                await this.limits.release(used);
+                unavailable(err);
+            }
+            await this.db.query(`UPDATE course_goals SET plan = jsonb_set(plan, '{cut}', $2::jsonb, true), updated_at = now() WHERE id = $1`, [
+                g.id,
+                JSON.stringify({ key, raw }),
+            ]);
+        }
+        const r = enforceCut({ weeks: p.cw, proposal: raw, skip: p.skip, mustKeep, budget });
+        const means = clean((raw as any)?.means, 300) || 'You learn the core of the course by your date. The rest stays open as optional.';
+        if (!dto.confirm) return { cut: view(r, means) };
+        if (!r.fits) throw new ConflictException('Your date is too close for any short path. Move your goal instead.');
+        const s = this.dated(p, r.rule);
+        const trim: PlanTrim = { keptLessons: r.kept, totalLessons: r.total, summary: cutSummary(r.kept, r.total), means, droppedWeeks: r.dropWeeks };
+        const plan = restamp(g.plan, { profile, milestones: s.milestones, finish: s.finish, weeks: p.weeks, rule: r.rule, trim });
+        await this.db.query(`UPDATE course_goals SET plan = $2, updated_at = now() WHERE id = $1`, [g.id, JSON.stringify(plan)]);
+        log.info('goal path cut', { course: c.slug, kept: r.kept, total: r.total, minutes: r.minutes, budget, finish: s.finish });
+        return { journey: await this.journey(viewer, slug) };
+    }
+
+    /** DELETE goal/plan/trim: back to the full course for this learner; the plan is dated again (tight may return). */
+    async restore(viewer: Viewer, slug: string): Promise<{ journey: Journey }> {
+        const c = await this.course(slug);
+        const p = await this.pathOf(viewer, c);
+        const full = this.dated(p, null);
+        const plan = restamp(p.g.plan, { profile: p.g.profile, milestones: full.milestones, finish: full.finish, weeks: p.weeks, rule: null, trim: null });
+        await this.db.query(`UPDATE course_goals SET plan = $2, updated_at = now() WHERE id = $1`, [p.g.id, JSON.stringify(plan)]);
+        log.info('goal path restored', { course: c.slug });
+        return { journey: await this.journey(viewer, slug) };
+    }
+
+    private cutInput(
+        c: CourseRow,
+        p: Awaited<ReturnType<CourseJourneyService['pathOf']>>,
+        o: { budget: number; full: number; mustKeep: Set<string>; script: Script },
+    ): GoalCutInput {
+        const known = new Set(p.g.check_result?.known ?? []);
+        const profile = p.g.profile;
+        return {
+            course: c.title,
+            profile: { outcome: profile.outcome, why: profile.why, level: profile.level, minutesPerDay: profile.minutesPerDay, context: profile.context },
+            deadline: longDate(profile.deadline!),
+            budget: o.budget,
+            full: o.full,
+            checkpoint: PRACTICE_MINUTES,
+            weeks: p.cw.map((w, i) => {
+                const row = p.weeks.find((x) => x.n === w.n);
+                return {
+                    n: w.n,
+                    title: w.title,
+                    level: w.level,
+                    summary: clean(row?.summary, 300),
+                    objectives: (Array.isArray(row?.objectives) ? row!.objectives : []).map((x) => clean(x, 160)).slice(0, 6),
+                    minutes: w.lessons.reduce((s, l) => s + (p.skip.has(l.key) ? 0 : l.minutes), 0),
+                    last: i === p.cw.length - 1,
+                    lessons: w.planned
+                        ? w.lessons.map((l) => {
+                              const row = p.lessons.find((x) => lessonKey(x.week, x.n) === l.key);
+                              return {
+                                  key: l.key,
+                                  title: l.title,
+                                  summary: clean(row?.summary, 200),
+                                  minutes: l.minutes,
+                                  mark: p.done.has(l.key) ? 'done' : known.has(l.key) ? 'known' : o.mustKeep.has(l.key) ? 'must' : '',
+                              } as const;
+                          })
+                        : null,
+                };
+            }),
+            language: languageOf(profile.language).name,
+            script: o.script,
+        };
     }
 
     private async progressItems(learnerId: string, courseId: string): Promise<Set<string>> {
@@ -979,7 +1467,8 @@ export class CourseJourneyService {
             checkpointAllowed: new Set(weeks.filter((w) => mayPractice(w.n)).map((w) => w.n)),
             profile: g?.profile ?? null,
             check: g?.check_result ?? null,
-            plan: g?.plan ?? null,
+            plan: publicPlan(g?.plan),
+            rule: g?.plan?.rule ?? null,
         });
         if (viewer) await this.queueCurrent(viewer, c, lessons, j);
         return j;
@@ -1081,6 +1570,26 @@ export class CourseJourneyController {
     @Throttle({ default: { ttl: 60_000, limit: 10 } })
     async plan(@Req() req: Authed, @Param() p: CourseSlugParam, @Query() q: LangQuery) {
         return ok('Your plan.', await this.journeys.plan(req.coachUser, p.slug, q.script));
+    }
+
+    /** Act on a tight plan: move the goal to the finish date, or keep the date with a short path (preview, then confirm). */
+    @Post(':slug/goal/plan/deadline')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 10 } })
+    async deadline(@Req() req: Authed, @Param() p: CourseSlugParam, @Query() q: LangQuery, @Body() dto: GoalDeadlineDto) {
+        const r = await this.journeys.deadline(req.coachUser, p.slug, dto, q.script);
+        return ok('cut' in r ? 'What a short path keeps.' : 'Your plan.', r);
+    }
+
+    /** Back to the full course for this learner. */
+    @Delete(':slug/goal/plan/trim')
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 10 } })
+    async restore(@Req() req: Authed, @Param() p: CourseSlugParam) {
+        return ok('The full course is back.', await this.journeys.restore(req.coachUser, p.slug));
     }
 
     @Get(':slug/journey')

@@ -270,6 +270,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
     addDays,
+    istToday,
     buildJourney,
     cleanProfile,
     goodDeadline,
@@ -595,5 +596,265 @@ describe('quick check voice', () => {
         expect(bad(GoalAudioQuery, { lang: 'mr-IN', v: 'zz' })).toBe(true);
         expect(bad(GoalAudioQuery, {})).toBe(true);
         expect(bad(GoalAudioQuery, { lang: 'mr-IN', text: 'say this' })).toBe(true);
+    });
+});
+
+import * as sarvam from '../../services/sarvam/sarvam';
+import {
+    currentKey,
+    enforceCut,
+    expandWeeks,
+    fitBudget,
+    isOptional,
+    publicPlan,
+    renderHeadline,
+    restamp,
+    trimmedSkip,
+    type CutWeek,
+    type StoredPlan,
+} from './course-journey';
+import { GoalDeadlineDto } from './dto/courses.dto';
+
+describe('short path: fit math', () => {
+    const week = (n: number, mins: number[]): CutWeek => ({ n, title: `W${n}`, level: 'beginner', planned: mins.length > 0, lessons: mins.map((m, i) => ({ key: `${n}-${i + 1}`, title: `L${n}.${i + 1}`, minutes: m })) });
+
+    it('the budget counts 6 study days in every 7 calendar days, at the learner pace', () => {
+        expect(fitBudget('2027-01-01', '2027-01-15', 20)).toBe(Math.floor((14 * 6) / 7) * 20);
+        expect(fitBudget('2027-01-01', '2027-01-01', 20)).toBe(0);
+        expect(fitBudget('2027-01-10', '2027-01-01', 20)).toBe(0);
+    });
+
+    it('a path fits its budget exactly when schedule() finishes it on or before the deadline', () => {
+        const today = '2027-01-01';
+        for (const mins of [5, 10, 15, 20])
+            for (let days = 1; days < 60; days += 3) {
+                const deadline = addDays(today, days);
+                const budget = fitBudget(today, deadline, mins);
+                for (const total of [budget - 30, budget, budget + 1, budget + 45]) {
+                    if (total <= PRACTICE) continue;
+                    const s = schedule({ today, minutesPerDay: mins, weeks: [{ n: 1, lessons: [{ key: '1-1', minutes: total - PRACTICE }] }], skip: new Set() });
+                    expect([total, s.finish <= deadline]).toEqual([total, total <= budget]);
+                }
+            }
+    });
+    const PRACTICE = 30;
+
+    it('weeks not planned yet are estimated from the course average lesson', () => {
+        const { weeks, avg } = expandWeeks(
+            [
+                { n: 1, title: 'A', level: 'beginner' },
+                { n: 2, title: 'B', level: 'advanced' },
+            ],
+            [
+                { week: 1, n: 1, title: 'x', minutes: 10 },
+                { week: 1, n: 2, title: 'y', minutes: 30 },
+            ],
+        );
+        expect(avg).toBe(20);
+        expect(weeks[1].planned).toBe(false);
+        expect(weeks[1].lessons.map((l) => l.key)).toEqual(['2-1', '2-2', '2-3', '2-4', '2-5']);
+        expect(weeks[1].lessons.every((l) => l.minutes === 20)).toBe(true);
+    });
+
+    it('tight: the deadline is before the finish at this pace; the full course total is reported', () => {
+        const weeks = [week(1, [20, 20, 20]), week(2, [20, 20])];
+        const s = schedule({ today: '2027-01-01', minutesPerDay: 10, weeks, skip: new Set() });
+        expect(s.minutes).toBe(100 + 60);
+        const deadline = '2027-01-10';
+        expect(deadline < s.finish).toBe(true);
+        expect(s.minutes > fitBudget('2027-01-01', deadline, 10)).toBe(true);
+    });
+
+    it('the headline is short: the goal and the date from the template, or the goal and the date', () => {
+        expect(renderHeadline('Lead AI Engineer {date} paryant', '2027-02-19', 'Lead AI Engineer')).toBe('Lead AI Engineer 19 Feb 2027 paryant');
+        expect(renderHeadline('Lead AI Engineer banne sathi 10 January tight ahe, target 19 February 2027 theva.', '2027-02-19', 'Lead AI Engineer')).toBe('Lead AI Engineer: 19 Feb 2027');
+    });
+});
+
+describe('short path: the cut', () => {
+    const week = (n: number, mins: number[], planned = true): CutWeek => ({
+        n,
+        title: `W${n}`,
+        level: 'beginner',
+        planned,
+        lessons: (planned ? mins : [20, 20, 20, 20, 20]).map((m, i) => ({ key: `${n}-${i + 1}`, title: `L${n}.${i + 1}`, minutes: m })),
+    });
+    const weeks = [week(1, [20, 20, 20, 20]), week(2, [20, 20, 20, 20]), week(3, [20, 20, 20]), week(4, [], false)];
+    const all = (r: ReturnType<typeof enforceCut>) => r.rule.weeks.flatMap((w) => w.keys);
+    const minutesOf = (r: ReturnType<typeof enforceCut>, skip = new Set<string>()) => {
+        const t = trimmedSkip(weeks, skip, r.rule);
+        return schedule({ today: '2027-01-01', minutesPerDay: 20, weeks, ...t }).minutes;
+    };
+
+    it('keeps the must-keep lessons, done lessons and the last checkpoint, and never goes over the budget', () => {
+        const proposal = { weeks: [1, 2, 3, 4].map((n) => ({ n, action: 'keep', keep: [] })) };
+        const skip = new Set(['2-2']);
+        for (const budget of [130, 200, 300, 400]) {
+            const r = enforceCut({ weeks, proposal, skip, mustKeep: new Set(['1-1', '2-3']), budget });
+            expect(r.fits).toBe(true);
+            expect(r.minutes).toBeLessThanOrEqual(budget);
+            expect(minutesOf(r, skip)).toBe(r.minutes);
+            expect(all(r)).toEqual(expect.arrayContaining(['1-1', '2-2', '2-3']));
+            expect(r.rule.weeks.find((w) => w.n === 4)!.mode).not.toBe('drop');
+        }
+    });
+
+    it('follows the model where it can, drops trimmed weeks before kept ones, and keeps teaching order', () => {
+        const proposal = {
+            weeks: [
+                { n: 1, action: 'keep', keep: [] },
+                { n: 2, action: 'trim', keep: ['2-1', '2-3', '9-9'] },
+                { n: 3, action: 'drop', keep: ['3-1'] },
+                { n: 4, action: 'trim', keep: [] },
+            ],
+        };
+        // The proposal costs 110 + 70 + 0 + 90 = 270 minutes.
+        const r = enforceCut({ weeks, proposal, skip: new Set(), mustKeep: new Set(['1-1']), budget: 270 });
+        expect(r.rule.weeks.map((w) => [w.n, w.mode, w.keys])).toEqual([
+            [1, 'keep', ['1-1', '1-2', '1-3', '1-4']],
+            [2, 'trim', ['2-1', '2-3']],
+            [3, 'drop', []],
+            [4, 'trim', ['4-1', '4-2', '4-3']],
+        ]);
+        // Time left over refills weeks that stay, in teaching order; a dropped week stays dropped.
+        const roomy = enforceCut({ weeks, proposal, skip: new Set(), mustKeep: new Set(['1-1']), budget: 310 });
+        expect(roomy.rule.weeks.map((w) => [w.n, w.mode])).toEqual([[1, 'keep'], [2, 'keep'], [3, 'drop'], [4, 'trim']]);
+        expect(roomy.minutes).toBe(310);
+        // Over the budget: the trimmed weeks lose lessons first, from the end.
+        const tight = enforceCut({ weeks, proposal, skip: new Set(), mustKeep: new Set(['1-1']), budget: 200 });
+        expect(tight.minutes).toBeLessThanOrEqual(200);
+        expect(all(tight).slice(0, 4)).toEqual(['1-1', '1-2', '1-3', '1-4']);
+        const keys = all(tight);
+        expect([...keys].sort((a, b) => Number(a.replace('-', '.')) - Number(b.replace('-', '.')))).toEqual(keys);
+        expect(tight.kept).toBe(keys.length);
+        expect(tight.total).toBe(16);
+    });
+
+    it('says so when even the minimum does not fit', () => {
+        const r = enforceCut({ weeks, proposal: {}, skip: new Set(), mustKeep: new Set(['1-1', '3-2']), budget: 60 });
+        expect(r.fits).toBe(false);
+        expect(all(r)).toEqual(expect.arrayContaining(['1-1', '3-2']));
+    });
+
+    it('optional lessons follow the rule; a week planned later keeps its first lessons', () => {
+        const rule = { weeks: [{ n: 4, mode: 'trim' as const, keys: ['4-1', '4-2'] }, { n: 3, mode: 'drop' as const, keys: [] }] };
+        expect(['4-1', '4-2', '4-3', '4-6'].map((k) => isOptional(rule, 4, k))).toEqual([false, false, true, true]);
+        expect(isOptional(rule, 3, '3-1')).toBe(true);
+        expect(isOptional(rule, 1, '1-1')).toBe(false);
+        expect(isOptional(null, 1, '1-1')).toBe(false);
+        expect(currentKey(weeks, new Set(['1-1']), '1-1')).toBe('1-2');
+    });
+
+    it('the plan the learner gets never carries the template, rule or cached cut', () => {
+        const stored: StoredPlan = { goalDate: '2027-01-10', headline: 'h', because: [], milestones: [{ week: 1, by: '2027-01-05', title: 'One' }], capstone: '', when: '', headStartPct: 5, finishDate: '2027-02-19', tight: true, tpl: 'Bake {date}', rule: { weeks: [] }, cut: { key: 'k', raw: {} } };
+        const pub = publicPlan(stored)!;
+        expect(Object.keys(pub)).not.toEqual(expect.arrayContaining(['tpl']));
+        expect(JSON.stringify(pub)).not.toMatch(/"(tpl|rule|cut)"/);
+        const profile = { outcome: 'Bake', deadline: '2027-01-10', deadlineText: '', why: '', level: 0 as const, minutesPerDay: 20 as const, slot: 'evening' as const, context: '', language: 'en-IN' };
+        const re = restamp(stored, { profile, milestones: [{ week: 1, by: '2027-01-09' }], finish: '2027-01-09', weeks: [{ n: 1, title: 'One' }], rule: null, trim: null });
+        expect(re).toMatchObject({ tight: false, goalDate: '2027-01-10', headline: 'Bake 10 Jan 2027', finishDate: '2027-01-09' });
+    });
+
+    it('the deadline DTO: move, keep with preview, or keep with confirm and a key', () => {
+        const errors = (body: unknown) => validateSync(plainToInstance(GoalDeadlineDto, body) as object, { whitelist: true, forbidNonWhitelisted: true });
+        const key = 'a'.repeat(64);
+        expect(errors({ choice: 'move' })).toHaveLength(0);
+        expect(errors({ choice: 'keep', preview: true })).toHaveLength(0);
+        expect(errors({ choice: 'keep', confirm: true, key })).toHaveLength(0);
+        expect(errors({ choice: 'keep' }).length).toBeGreaterThan(0);
+        expect(errors({ choice: 'keep', confirm: true }).length).toBeGreaterThan(0);
+        expect(errors({ choice: 'keep', confirm: true, key: 'x; drop' }).length).toBeGreaterThan(0);
+        expect(errors({ choice: 'keep', preview: 'yes' }).length).toBeGreaterThan(0);
+        expect(errors({ choice: 'cut' }).length).toBeGreaterThan(0);
+        expect(errors({ choice: 'move', weeks: [1] }).length).toBeGreaterThan(0);
+    });
+});
+
+describe('short path: per learner only', () => {
+    const today = istToday();
+    const course = { id: 'c1', slug: 'pm', title: 'PM', summary: '', audience: '', stream: 'Business', domain: '', outcomes: [], advice_banner: null, weeks_planned: 4, goal_check: null };
+    const weeks = [1, 2, 3, 4].map((n) => ({ n, title: `Week ${n}`, level: 'beginner', status: n < 3 ? 'ready' : 'planned', summary: '', objectives: [] }));
+    const lessons = [1, 2].flatMap((w) => [1, 2, 3, 4, 5].map((n) => ({ id: `l${w}${n}`, week: w, n, slug: `l${w}${n}`, title: `L${w}.${n}`, summary: '', objectives: [], minutes: 20, status: 'ready' })));
+    const profile = { outcome: 'Run a launch', deadline: addDays(today, 14), deadlineText: 'in two weeks', why: '', level: 1, minutesPerDay: 20, slot: 'evening', context: '', language: 'en-IN' };
+    const plan: StoredPlan = { goalDate: profile.deadline, headline: 'x', tpl: 'Run a launch by {date}', because: [], milestones: weeks.map((w) => ({ week: w.n, by: today, title: w.title })), capstone: 'Launch.', when: 'Evenings', headStartPct: 5, finishDate: addDays(today, 60), tight: true, trim: null };
+
+    const fakeDb = () => {
+        const goals: Record<string, any> = {
+            A: { id: 'gA', learner: 'A', profile: { ...profile }, check_result: null, plan: structuredClone(plan), plan_key: 'k' },
+            B: { id: 'gB', learner: 'B', profile: { ...profile }, check_result: null, plan: structuredClone(plan), plan_key: 'k' },
+        };
+        const byId = (id: string) => Object.values(goals).find((g) => g.id === id);
+        const writes: string[] = [];
+        const query = jest.fn(async (sql: string, args: any[] = []) => {
+            if (/^\s*(UPDATE|INSERT|DELETE)/i.test(sql)) writes.push(sql.replace(/\s+/g, ' ').trim());
+            if (/FROM courses WHERE slug/.test(sql)) return [course];
+            if (/FROM course_weeks/.test(sql)) return weeks;
+            if (/FROM course_lessons/.test(sql)) return lessons;
+            if (/FROM course_goals WHERE learner_id/.test(sql)) return goals[args[0]] ? [goals[args[0]]] : [];
+            if (/FROM course_progress/.test(sql)) return [];
+            if (/SET plan = jsonb_set\(plan, '\{cut\}'/.test(sql)) byId(args[0]).plan.cut = JSON.parse(args[1]);
+            else if (/SET profile = \$2, plan = \$3/.test(sql)) Object.assign(byId(args[0]), { profile: JSON.parse(args[1]), plan: JSON.parse(args[2]) });
+            else if (/UPDATE course_goals SET plan = \$2/.test(sql)) byId(args[0]).plan = JSON.parse(args[1]);
+            return [];
+        });
+        return { db: { query }, goals, writes };
+    };
+    const learner = (id: string) => ({ id, account: false }) as any;
+    const states = (j: any) => j.weeks.flatMap((w: any) => w.lessons.map((l: any) => `${l.key}:${l.state}`));
+
+    it("learner A's short path changes only A's goal row; B's journey and the course stay the same", async () => {
+        const { db, goals, writes } = fakeDb();
+        const limits = { take: jest.fn(async () => ({})), release: jest.fn() };
+        const svc = new CourseJourneyService(db as any, new OpenAccessPolicy(null as never), limits as any, { queueNext: jest.fn(async () => undefined) } as any);
+        const spy = jest.spyOn(sarvam, 'llmJson').mockResolvedValue({
+            data: { weeks: [{ n: 1, action: 'keep', keep: [] }, { n: 2, action: 'trim', keep: ['2-1', '2-2'] }, { n: 3, action: 'drop', keep: [] }, { n: 4, action: 'trim', keep: [] }], means: 'You can run the core of a launch.' },
+            usage: { input: 100, output: 50, cached: 0 },
+            model: 'gemini-2.5-flash',
+        } as any);
+        try {
+            const beforeB = await svc.journey(learner('B'), 'pm');
+            const r = (await svc.deadline(learner('A'), 'pm', { choice: 'keep', preview: true })) as any;
+            expect(r.cut.fits).toBe(true);
+            expect(r.cut.keptMinutes).toBeLessThanOrEqual(r.cut.budgetMinutes);
+            expect(goals.A.plan.rule ?? null).toBeNull();
+            // The same inputs again: the cached proposal, no second call.
+            const again = (await svc.deadline(learner('A'), 'pm', { choice: 'keep', preview: true })) as any;
+            expect(again.cut.key).toBe(r.cut.key);
+            expect(spy).toHaveBeenCalledTimes(1);
+            await expect(svc.deadline(learner('A'), 'pm', { choice: 'keep', confirm: true, key: 'f'.repeat(64) })).rejects.toThrow('changed');
+            const a = ((await svc.deadline(learner('A'), 'pm', { choice: 'keep', confirm: true, key: r.cut.key })) as any).journey;
+            expect(states(a)).toContain('2-3:optional');
+            expect(a.weeks.find((w: any) => w.n === 3).optional).toBe(true);
+            expect(a.plan.tight).toBe(false);
+            expect(a.plan.trim).toMatchObject({ keptLessons: r.cut.keptLessons, totalLessons: r.cut.totalLessons, droppedWeeks: [3] });
+            expect(a.plan.milestones.filter((m: any) => !m.optional).every((m: any) => m.by <= profile.deadline)).toBe(true);
+            expect(a.plan.headline).toContain('Run a launch by');
+            expect(JSON.stringify(a)).not.toMatch(/"(rule|tpl|cut)"/);
+
+            const afterB = await svc.journey(learner('B'), 'pm');
+            expect(afterB).toEqual(beforeB);
+            expect(states(afterB).some((s: string) => s.endsWith(':optional'))).toBe(false);
+            expect(goals.B.plan).toEqual(plan);
+            // Every write went to A's goal row; the course, its weeks and lessons were never written.
+            expect(writes.length).toBeGreaterThan(0);
+            for (const w of writes) {
+                expect(w).toMatch(/^UPDATE course_goals SET .* WHERE id = \$1$/);
+                expect(w).not.toMatch(/courses|course_weeks|course_lessons/);
+            }
+            expect(db.query.mock.calls.filter(([sql]) => /^\s*UPDATE/.test(sql)).every(([, args]) => args[0] === 'gA')).toBe(true);
+
+            const back = (await svc.restore(learner('A'), 'pm')).journey;
+            expect(states(back).some((s: string) => s.endsWith(':optional'))).toBe(false);
+            expect(back.plan!.tight).toBe(true);
+            expect(back.plan!.trim).toBeNull();
+
+            const moved = ((await svc.deadline(learner('A'), 'pm', { choice: 'move' })) as any).journey;
+            expect(moved.plan.tight).toBe(false);
+            expect(moved.profile.deadline).toBe(moved.plan.finishDate);
+            expect(moved.plan.goalDate).toBe(moved.plan.finishDate);
+            expect(goals.B.profile.deadline).toBe(profile.deadline);
+        } finally {
+            spy.mockRestore();
+        }
     });
 });

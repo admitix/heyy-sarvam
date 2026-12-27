@@ -3,7 +3,7 @@ import type { CourseBrief, CoursePlan, LessonCtx, LessonSection } from '../modul
 import type { Drill, Lab, PracticeInput, Residency } from '../modules/courses/course-practice';
 import type { PageSection } from '../modules/courses/course-page';
 import type { ChapterOutline } from '../modules/courses/course-tutor';
-import type { GoalCheckInput, GoalHeardInput, GoalPlanInput } from '../modules/courses/course-journey';
+import type { GoalCheckInput, GoalCutInput, GoalHeardInput, GoalPlanInput } from '../modules/courses/course-journey';
 import type { Script } from '../services/ai/router';
 
 /** The two messages of one model call. */
@@ -106,9 +106,16 @@ export interface PromptPack {
         translateCheck(language: string, script: Script, questions: string): Prompt;
         /**
          * The words of the learner's plan (PLAN_SCHEMA): headline, "because you said" pairs, one title per week, the
-         * capstone and when they study. Dates are computed in code and given; the model never writes its own.
+         * capstone and when they study. Dates are computed in code and given; the model never writes its own. The
+         * headline is a short template with the placeholder {date}, which the code fills in.
          */
         plan(o: GoalPlanInput): Prompt;
+        /**
+         * A short path that fits the learner's deadline (CUT_SCHEMA): per week keep, trim (with the lesson keys to keep)
+         * or drop, and "means": 1-2 sentences in the learner's language on what the short path gives them. The code
+         * enforces the must-keep lessons and the budget afterwards.
+         */
+        cut(o: GoalCutInput): Prompt;
     };
 
     /** System prompt of the second safety check (course-safety.ts): answers {"safe", "category", "reason"}. */
