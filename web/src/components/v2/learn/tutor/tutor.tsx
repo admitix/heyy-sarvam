@@ -17,6 +17,8 @@ import {
   type Visual,
 } from "@/lib/v2/learn/tutor-plan";
 import { readTutorPosition, saveTutorPosition, useTutorPositions } from "@/lib/v2/learn/progress";
+import { clearCoachAuth, useCoachUser } from "@/lib/session";
+import { AccountGate, type AccountGateReason } from "@/components/v2/account";
 import { cn } from "@/lib/utils";
 import { TUTOR_VOICES, useTutorVoice, type TutorVoice } from "@/lib/v2/learn/tutor-voice";
 import { VoicePicker } from "./voice-picker";
@@ -124,6 +126,26 @@ type Line = { say: string; audio?: StepAudio };
 const shownOf = (l: Line) => l.audio?.text?.trim() || l.say;
 /** A clip that fails to load in a non-English lesson is fetched again after these waits, then skipped. */
 const CLIP_RETRY_MS = [1000, 3000];
+/** A clip as a blob URL, or why the API would not give it: 401 signed out, 429 allowance used, 503 voice budget. */
+type ClipError = { error: 401 | 429 | 503 | "other"; message: string };
+type Clip = { url: string } | ClipError;
+/** A line not recorded yet points at the API's narration endpoint, which needs an account; recorded clips are public media. */
+const isNarrationEndpoint = (src: string) => src.includes("/courses/narration/");
+/** sessionStorage flags: "Read without voice" was chosen; the mid-lesson voice modal was shown. */
+const VOICE_OFF_KEY = "heyy-tutor-voice-off";
+const VOICE_ASKED_KEY = "heyy-tutor-voice-asked";
+const sessionFlag = (k: string) => {
+  try {
+    return sessionStorage.getItem(k) === "1";
+  } catch {
+    return false;
+  }
+};
+const setSessionFlag = (k: string) => {
+  try {
+    sessionStorage.setItem(k, "1");
+  } catch { }
+};
 type Step = TutorStep & {
   chapter: number;
   inChapter: number;
@@ -385,6 +407,18 @@ export function LessonTutor({
   lang?: string;
 }) {
   const english = !lang || /^en/i.test(lang);
+  /** null when signed out: unrecorded lines need an account (the "needs an account" modal, ../../account.tsx). */
+  const account = useCoachUser();
+  /** The modal on screen. `later`: what "Read without voice" / OK does when it means more than resuming. */
+  const [gate, setGate] = useState<{ reason: AccountGateReason; message?: string; later?: () => void } | null>(null);
+  /** The voice budget ran out (503): a short note above the dock, not a modal. */
+  const [resting, setResting] = useState(false);
+  /** Captions only for this run: the API said no to a clip (401, 429) or the learner chose to read without voice. */
+  const muted = useRef(false);
+  /** The modal paused the lesson, so closing it resumes it. */
+  const gatePaused = useRef(false);
+  const allowanceShown = useRef(false);
+  const restingShown = useRef(false);
   const practise = plan.lesson.startsWith("practise/");
   /** The learner's voice (tutor-voice.ts); the plan's default until they choose. Only offered with an Indian recording. */
   const pickedVoice = useTutorVoice(plan.defaultVoice ?? "us");
@@ -444,7 +478,7 @@ export function LessonTutor({
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [layerH, setLayerH] = useState(0);
   const [pen, setPen] = useState({ x: 0, y: 0, on: false, drawing: false });
-  const [voice, setVoice] = useState<"recorded" | "browser" | null>(null);
+  const [voice, setVoice] = useState<"recorded" | "browser" | "captions" | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [boardNote, setBoardNote] = useState<string | null>(null);
   const [boardCollapsed, setBoardCollapsed] = useState(false);
@@ -468,7 +502,7 @@ export function LessonTutor({
    */
   const player = useRef<HTMLAudioElement | null>(null);
   const playerWired = useRef(false);
-  const clips = useRef(new Map<string, Promise<string | null>>());
+  const clips = useRef(new Map<string, Promise<Clip>>());
   const pathEls = useRef(new Map<number, SVGPathElement>());
   const layer = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -638,12 +672,56 @@ export function LessonTutor({
     let p = clips.current.get(src);
     if (!p) {
       p = fetch(src)
-        .then(async (r) => (r.ok ? URL.createObjectURL(await r.blob()) : null))
-        .catch(() => null);
+        .then(async (r): Promise<Clip> => {
+          if (r.ok) return { url: URL.createObjectURL(await r.blob()) };
+          const j = (await r.json().catch(() => null)) as { message?: unknown } | null;
+          const st = r.status;
+          return {
+            error: st === 401 ? 401 : st === 429 ? 429 : st === 503 ? 503 : "other",
+            message: typeof j?.message === "string" ? j.message : "",
+          };
+        })
+        .catch((): Clip => ({ error: "other", message: "" }));
       clips.current.set(src, p);
     }
     return p;
   }, []);
+
+  /**
+   * A clip the API refused. 401 (signed out) and 429 (allowance used) switch this run to captions only and, the first
+   * time, pause on the modal; 503 (voice budget) shows a note and the lesson goes on (English falls back to the
+   * browser's voice). Anything else is treated like a network error.
+   */
+  const clipRefused = useCallback((c: ClipError) => {
+    if (c.error === 503) {
+      if (!restingShown.current) {
+        restingShown.current = true;
+        setResting(true);
+      }
+      return;
+    }
+    if (c.error !== 401 && c.error !== 429) return;
+    muted.current = true;
+    if (c.error === 401) {
+      clearCoachAuth();
+      if (sessionFlag(VOICE_OFF_KEY) || sessionFlag(VOICE_ASKED_KEY)) return;
+      setSessionFlag(VOICE_ASKED_KEY);
+    } else {
+      if (allowanceShown.current) return;
+      allowanceShown.current = true;
+    }
+    gatePaused.current = true;
+    paused.current = true;
+    level.current = 0;
+    setPhase("paused");
+    setGate({ reason: c.error === 401 ? "voice" : "allowance", message: c.message || undefined });
+  }, []);
+
+  useEffect(() => {
+    if (!resting) return;
+    const t = window.setTimeout(() => setResting(false), 6000);
+    return () => window.clearTimeout(t);
+  }, [resting]);
 
   /**
    * Fetches the clip of step `from`'s first line and at most PREFETCH_AHEAD lines after it, never the whole lesson:
@@ -651,6 +729,7 @@ export function LessonTutor({
    */
   const prefetch = useCallback(
     (from: number) => {
+      if (muted.current) return;
       let left = 1 + PREFETCH_AHEAD;
       for (let k = from; k < steps.length && left > 0; k++)
         for (const l of linesOf(steps[k], voiceRef.current)) {
@@ -677,16 +756,24 @@ export function LessonTutor({
         sayTotal === total ? t : Array.from({ length: sayTotal }, (_, i) => t[Math.min(total - 1, Math.floor((i * total) / sayTotal))]);
       // Another language: a clip that fails is fetched again (1 s, then 3 s), never read out in an English voice.
       const local = !english || Boolean(s.audio?.text);
-      let url = s.audio ? await fetchClip(s.audio.src) : null;
-      if (s.audio && !url && local)
+      let clip: Clip | null = s.audio && !muted.current ? await fetchClip(s.audio.src) : null;
+      // 401 and 429 are answers, not glitches: never retried.
+      if (s.audio && clip && "error" in clip && clip.error !== 401 && clip.error !== 429 && local)
         for (const wait of CLIP_RETRY_MS) {
           await sleep(wait);
           if (run.current !== token) return;
           clips.current.delete(s.audio.src);
-          url = await fetchClip(s.audio.src);
-          if (url) break;
+          clip = await fetchClip(s.audio.src);
+          if ("url" in clip) break;
         }
       if (run.current !== token) return;
+      if (clip && "error" in clip) {
+        clipRefused(clip);
+        // The modal (if it opened) holds the lesson here until it closes.
+        await waitWhilePaused();
+        if (run.current !== token) return;
+      }
+      const url = clip && "url" in clip ? clip.url : null;
 
       if (url) {
         setVoice("recorded");
@@ -743,17 +830,32 @@ export function LessonTutor({
         return;
       }
 
-      if (s.audio && local) {
-        // The clip still won't load: show the line as a caption for about as long as it takes to read, then go on.
+      if (muted.current || (s.audio && local)) {
+        // Captions only (no account, allowance used), or the clip still won't load: the caption runs word by word at
+        // speaking pace (so cues and the board follow it), holding while paused, then the lesson goes on.
+        setVoice("captions");
+        const times = estimateTimes(parts, (total / WPM) * 60_000);
+        const sayTimes = toSay(times);
+        const end = times[total - 1] + 900;
         onStart();
-        setWords(total);
         await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, Math.min(12_000, 1200 + total * 320));
-          skip.current = () => {
-            clearTimeout(t);
+          let ms = 0;
+          const iv = setInterval(() => {
+            if (paused.current) return;
+            ms += 100;
+            let n = 0;
+            while (n < total && times[n] <= ms) n++;
+            setWords(n);
+            onTime(ms, sayTimes);
+            if (ms >= end) done();
+          }, 100);
+          const done = () => {
+            clearInterval(iv);
             resolve();
           };
+          skip.current = done;
         });
+        if (run.current === token) setWords(total);
         return;
       }
       // Fallback: the browser's own voice, with a fake loudness for the orb.
@@ -800,7 +902,7 @@ export function LessonTutor({
       });
       if (run.current === token) setWords(total);
     },
-    [fetchClip, english],
+    [fetchClip, english, clipRefused],
   );
 
   /* ── Ink ────────────────────────────────────────────────────────────── */
@@ -1396,7 +1498,9 @@ export function LessonTutor({
   };
 
   const start = async (chapter: number) => {
-    await ensureAudio();
+    // Captions only needs no audio: don't wait on an audio context the browser may keep suspended.
+    if (muted.current) void ensureAudio().catch(() => { });
+    else await ensureAudio();
     setLayerH(document.documentElement.scrollHeight);
     marksRef.current = [];
     live.current.clear();
@@ -1411,6 +1515,46 @@ export function LessonTutor({
     // Let the dock and board mount and measure before the first scroll.
     await frames(3);
     if (run.current === token) play(chapters[chapter]?.start ?? 0, token, false);
+  };
+
+  /**
+   * Play pressed. A signed-out visitor whose first line is not recorded yet gets the "needs an account" modal first,
+   * instead of a silent start; "Read without voice" then starts captions-only (and is remembered for this session).
+   */
+  const begin = (chapter: number) => {
+    const first = steps[chapters[chapter]?.start ?? 0];
+    const src = first ? linesOf(first, voiceRef.current)[0]?.audio?.src : undefined;
+    const signedOut = account === null;
+    const voiceOff = signedOut && sessionFlag(VOICE_OFF_KEY);
+    muted.current = voiceOff;
+    allowanceShown.current = false;
+    if (signedOut && !voiceOff && src && isNarrationEndpoint(src)) {
+      // Unlock audio inside this tap, so "Read without voice" or a later sign-in still has it.
+      void ensureAudio().catch(() => { });
+      setGate({
+        reason: "voice",
+        later: () => {
+          setSessionFlag(VOICE_OFF_KEY);
+          muted.current = true;
+          void start(chapter);
+        },
+      });
+      return;
+    }
+    void start(chapter);
+  };
+
+  const closeGate = (later: boolean) => {
+    const g = gate;
+    setGate(null);
+    if (later && g?.later) return g.later();
+    if (g?.reason === "voice" && gatePaused.current) setSessionFlag(VOICE_OFF_KEY);
+    if (gatePaused.current) {
+      gatePaused.current = false;
+      paused.current = false;
+      resumeWaiters.current.splice(0).forEach((r) => r());
+      setPhase("playing");
+    }
   };
 
   const jumpTo = (chapter: number) => {
@@ -1441,16 +1585,16 @@ export function LessonTutor({
 
   // Started by the page's own button (./teach-slot.tsx): play from the resume point straight away, once per mount.
   // A timer, so a development double mount starts it once.
-  const startRef = useRef(start);
+  const startRef = useRef<(chapter: number) => void>(() => { });
   const resumeRef = useRef(resumeAt);
   useEffect(() => {
     stopRef.current = stop;
-    startRef.current = start;
+    startRef.current = begin;
     resumeRef.current = resumeAt;
   });
   useEffect(() => {
     if (!autoStart) return;
-    const t = window.setTimeout(() => void startRef.current(resumeRef.current), 0);
+    const t = window.setTimeout(() => startRef.current(resumeRef.current), 0);
     return () => window.clearTimeout(t);
   }, [autoStart]);
 
@@ -1522,7 +1666,7 @@ export function LessonTutor({
       loop.current++;
       audio.current?.pause();
       if ("speechSynthesis" in window) speechSynthesis.cancel();
-      urls.forEach((p) => p.then((u) => u && URL.revokeObjectURL(u)));
+      urls.forEach((p) => p.then((c) => "url" in c && URL.revokeObjectURL(c.url)));
     };
   }, []);
 
@@ -1762,6 +1906,14 @@ export function LessonTutor({
         style={active && dockBottom != null ? { bottom: dockBottom } : undefined}
       >
         {!practise && (launcherMode !== "none" || active) && <MicPrompt />}
+        {resting && active && (
+          <p
+            role="status"
+            className="mb-2 rounded-full border border-[var(--lv2-line-strong)] bg-[rgb(var(--lv2-card-rgb)/0.96)] px-4 py-2 text-[13.5px] font-medium text-[var(--lv2-ink-2)] shadow-[0_16px_40px_-20px_rgb(var(--lv2-shadow-rgb)/0.6)] backdrop-blur-xl"
+          >
+            The voice is resting. Captions keep going.
+          </p>
+        )}
         <AnimatePresence mode="wait" initial={false}>
           {!active && launcherMode === "none" ? null : !active ? (
             <m.div
@@ -1784,7 +1936,7 @@ export function LessonTutor({
                 <button
                   type="button"
                   data-start=""
-                  onClick={() => start(resumeAt)}
+                  onClick={() => begin(resumeAt)}
                   aria-label={`${startTitle}, ${chapters.length} chapters, about ${totalMin} min`}
                   className="absolute inset-0 cursor-pointer rounded-full focus-visible:outline-none"
                 />
@@ -1891,7 +2043,7 @@ export function LessonTutor({
               {resumeAt > 0 && (
                 <button
                   type="button"
-                  onClick={() => start(0)}
+                  onClick={() => begin(0)}
                   aria-label="Start the lesson over"
                   title="Start over"
                   className="flex h-12 w-12 items-center justify-center rounded-full border border-[var(--lv2-line-strong)] bg-[rgb(var(--lv2-card-rgb)/0.9)] text-[var(--lv2-ink-2)] shadow-[0_20px_50px_-20px_rgb(var(--lv2-shadow-rgb)/0.6)] backdrop-blur-xl transition-colors hover:text-[var(--lv2-ink)]"
@@ -1932,7 +2084,7 @@ export function LessonTutor({
                       <span>
                         {chapters.length} chapters · about {totalMin} min
                       </span>
-                      {voice && <span>{voice === "recorded" ? "Recorded voice" : "Browser voice"}</span>}
+                      {voice && <span>{voice === "recorded" ? "Recorded voice" : voice === "captions" ? "Captions only" : "Browser voice"}</span>}
                     </p>
                     {chapters.map((c, ci) => {
                       const state = phase === "done" || ci < cur ? "done" : ci === cur ? "current" : "next";
@@ -2149,6 +2301,16 @@ export function LessonTutor({
           )}
         </AnimatePresence>
       </div>
+      <AnimatePresence>
+        {gate && (
+          <AccountGate
+            reason={gate.reason}
+            message={gate.message}
+            onClose={() => closeGate(false)}
+            onLater={() => closeGate(true)}
+          />
+        )}
+      </AnimatePresence>
     </>
   );
 }

@@ -9,11 +9,13 @@
  * only if Hey Coach paused it.
  *
  * Without a microphone, "Ask" opens the board with a text box. Answers are in the learner's language (`lang`), or the
- * language they spoke in when it is "auto". Signed-out learners see a sign-in link instead of the mic (answers are
- * saved per account and capped per day); the tutor itself needs no account.
+ * language they spoke in when it is "auto". Signed-out learners who press Ask or the mic get the "needs an account"
+ * modal (answers are saved per account and capped per day); the tutor keeps playing unless they go to sign in.
  */
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence } from "motion/react";
+import { AccountGate } from "@/components/v2/account";
 import {
   ClarifyError,
   addNote,
@@ -67,6 +69,8 @@ export function HeyCoach({
   const [voice, setVoice] = useState<"tuned" | "untuned" | "n/a">("n/a");
   const profile = useVoiceProfile();
   const [notes, setNotes] = useState<Note[]>([]);
+  /** The "needs an account" modal: from Ask, or from the mic. */
+  const [gate, setGate] = useState<"ask" | "coach" | null>(null);
   const [notesState, setNotesState] = useState<{ loading: boolean; error: string | null }>({ loading: false, error: null });
 
   const listener = useRef<HeyCoachListener | null>(null);
@@ -201,7 +205,16 @@ export function HeyCoach({
       if (live() && !finished) setView({ kind: "error", message: "Hey Coach could not answer that. Try again." });
     } catch (e) {
       if (!live()) return;
-      if (e instanceof ClarifyError && e.kind === "signed-out") setSigned(false);
+      if (e instanceof ClarifyError && e.kind === "signed-out") {
+        // The session ended: same modal as a signed-out Ask; the tutor carries on meanwhile.
+        setSigned(false);
+        listener.current?.stop();
+        listener.current = null;
+        setMic("off");
+        close();
+        setGate(input.audio ? "coach" : "ask");
+        return;
+      }
       setView({ kind: "error", message: e instanceof Error ? e.message : "Hey Coach could not answer that. Try again." });
     }
   };
@@ -325,18 +338,19 @@ export function HeyCoach({
   }, [available, signed, mic, micError, notes.length, voice]);
   const actionsRef = useRef({ toggleMic: () => {}, ask: () => {}, openNotes: () => {}, setupVoice: () => {} });
   useEffect(() => {
-    // Hey Coach needs an account (answers are saved to it): signed-out learners go to sign in and come back here.
+    // Hey Coach needs an account (answers are saved to it): Ask and the mic open the modal (its links come back here);
+    // Notes go straight to sign in.
     const toLogin = () => {
       window.location.href = `/login?redirect=${encodeURIComponent(pathname || "/")}`;
     };
     actionsRef.current = {
       toggleMic: () => {
-        if (!signed) return toLogin();
+        if (!signed) return setGate("coach");
         if (isMicOn(mic) || mic === "loading") stopMic();
         else void startMic();
       },
       ask: () => {
-        if (!signed) return toLogin();
+        if (!signed) return setGate("ask");
         onAsk();
       },
       openNotes: () => {
@@ -384,6 +398,8 @@ export function HeyCoach({
           onFeedback={(h) => void onFeedback(h)}
         />
       )}
+
+      <AnimatePresence>{gate && <AccountGate reason={gate} onClose={() => setGate(null)} />}</AnimatePresence>
 
       {voiceOpen && <VoiceSetup signedIn={signed} onClose={closeVoiceSetup} />}
 
