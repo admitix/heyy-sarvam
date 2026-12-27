@@ -525,3 +525,75 @@ describe('journey map', () => {
         expect(j.weeks[1].checkpoint.state).toBe('locked');
     });
 });
+import { NotFoundException } from '@nestjs/common';
+import { CourseJourneyService, checkClipKey, checkStoreId, withAudio } from './course-journey';
+import { GoalAudioParams, GoalAudioQuery } from './dto/courses.dto';
+describe('quick check voice', () => {
+    const MR = 'sarvam:bulbul:v4-flash:ritu_mr_narration';
+    const en = [
+        { id: 'q1', q: 'What term describes the drop in accuracy when input data changes over time?', options: ['a', 'b', 'c', 'd'], lesson: '1-1' },
+        { id: 'q2', q: 'Which split keeps test data unseen?', options: ['a', 'b', 'c', 'd'], lesson: '1-2' },
+    ];
+    const shown = en.map((x) => ({ ...x, q: `mr: ${x.q}` }));
+    const url = (file: string) => `https://media.example/coach-clarify/gc-c1-mr-in/${file}`;
+    const endpoint = (id: string, key: string) => `https://api.example/courses/ml/goal/check/${id}/audio?lang=mr-IN&v=${key}`;
+
+    it('names a clip like narration: language, voice, engine and the English words, stable across spacing', () => {
+        const k = checkClipKey('mr-IN', en[0].q, MR);
+        expect(k).toMatch(/^[0-9a-f]{16}$/);
+        expect(k).toBe(clipKey('mr-IN', en[0].q, MR));
+        expect(checkClipKey('mr-IN', `  ${en[0].q}\n`, MR)).toBe(k);
+        expect(checkClipKey('hi-IN', en[0].q, MR)).not.toBe(k);
+        expect(checkClipKey('mr-IN', en[0].q, 'google:mr-IN-Chirp3-HD-Kore')).not.toBe(k);
+        expect(checkClipKey('mr-IN', en[1].q, MR)).not.toBe(k);
+        expect(checkStoreId('2F0C-UUID', 'mr-IN')).toBe('gc-2f0c-uuid-mr-in');
+    });
+
+    it('points a made clip at its stored file and the rest at the clip endpoint', () => {
+        const k1 = checkClipKey('mr-IN', en[0].q, MR);
+        const out = withAudio(shown, { english: en, lang: 'mr-IN', voice: MR, made: { q1: k1 }, url, endpoint });
+        expect(out[0]).toEqual({ ...shown[0], audio: { src: url(`${k1}.mp3`) } });
+        expect(out[1].audio).toEqual({ src: endpoint('q2', checkClipKey('mr-IN', en[1].q, MR)) });
+        // The shown (translated) question is the caption; the clip comes from the English one.
+        expect(out[0].q).toBe(shown[0].q);
+    });
+
+    it('a clip listed under an old name (changed question or voice) is made again; no English question or voice means no audio', () => {
+        const out = withAudio(shown, { english: en, lang: 'mr-IN', voice: MR, made: { q1: 'deadbeefdeadbeef' }, url, endpoint });
+        expect(out[0].audio?.src).toContain('/goal/check/q1/audio?lang=mr-IN&v=');
+        expect(withAudio(shown, { english: en.slice(1), lang: 'mr-IN', voice: MR, made: {}, url, endpoint })[0].audio).toBeNull();
+        expect(withAudio(shown, { english: en, lang: 'xx-IN', voice: MR, made: {}, url, endpoint })[0].audio).toBeNull();
+    });
+
+    const service = (goalCheck: unknown) => {
+        const db = { query: jest.fn(async () => [{ id: 'c1', slug: 'ml', title: 'ML', goal_check: goalCheck }]) };
+        const limits = { take: jest.fn(), release: jest.fn() };
+        return { svc: new CourseJourneyService(db as any, {} as any, limits as any, {} as any), limits };
+    };
+
+    it('only the course stored questions can be spoken: an unknown id, language or stale name is 404', async () => {
+        const { svc, limits } = service({ en: { questions: en.map((x) => ({ ...x, answer: 0 })), at: '' } });
+        await expect(svc.questionClip('ml', 'q9', 'mr-IN', undefined, 'learner-1')).rejects.toBeInstanceOf(NotFoundException);
+        await expect(svc.questionClip('ml', 'q1', 'xx-IN', undefined, 'learner-1')).rejects.toBeInstanceOf(NotFoundException);
+        await expect(svc.questionClip('ml', 'q1', 'mr-IN', 'deadbeefdeadbeef', 'learner-1')).rejects.toBeInstanceOf(NotFoundException);
+        expect(limits.take).not.toHaveBeenCalled();
+        const { svc: empty } = service(null);
+        await expect(empty.questionClip('ml', 'q1', 'mr-IN', undefined, 'learner-1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('a clip not made yet needs a learner, and takes no slot without one', async () => {
+        const { svc, limits } = service({ en: { questions: en.map((x) => ({ ...x, answer: 0 })), at: '' } });
+        await expect(svc.questionClip('ml', 'q1', 'mr-IN', undefined, null)).resolves.toBe('signin');
+        expect(limits.take).not.toHaveBeenCalled();
+    });
+
+    it('the endpoint accepts a question id, a language and a clip name only', () => {
+        const bad = (cls: any, v: object) => validateSync(plainToInstance(cls, v), { whitelist: true, forbidNonWhitelisted: true }).length > 0;
+        expect(bad(GoalAudioParams, { slug: 'ml', id: 'q1' })).toBe(false);
+        expect(bad(GoalAudioParams, { slug: 'ml', id: '../x' })).toBe(true);
+        expect(bad(GoalAudioQuery, { lang: 'mr-IN', v: 'a1b2c3d4e5f60718' })).toBe(false);
+        expect(bad(GoalAudioQuery, { lang: 'mr-IN', v: 'zz' })).toBe(true);
+        expect(bad(GoalAudioQuery, {})).toBe(true);
+        expect(bad(GoalAudioQuery, { lang: 'mr-IN', text: 'say this' })).toBe(true);
+    });
+});

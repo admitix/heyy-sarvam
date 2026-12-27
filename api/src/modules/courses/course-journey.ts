@@ -27,20 +27,25 @@ import { DataSource } from 'typeorm';
 import { createContextLogger } from 'src/logger/winston.logger';
 import { LearnerGuard, LearnerThrottlerGuard, OptionalLearnerGuard } from '../access/access.guard';
 import { ACCESS_POLICY, type AccessPolicy, type LessonLock } from '../access/access-policy';
-import { UsageLimits } from '../access/usage-limits';
+import { LimitError, UsageLimits } from '../access/usage-limits';
 import { decodeLearner, readCookie } from '../learner/learner-session';
 import { callUsd } from '../coach_clarify/pricing';
+import { AudioStore } from '../coach_clarify/audio-store';
+import { readClarifyConfig } from '../coach_clarify/clarify.config';
 import { prompts } from '../../prompts';
 import type { Prompt } from '../../prompts/types';
-import { languageOf, llmJson } from '../../services/sarvam/sarvam';
+import { chatUsd, languageOf, llmJson, speak, spokenLine, ttsUsd, voiceId } from '../../services/sarvam/sarvam';
 import { BudgetError } from '../../services/sarvam/budget';
 import { scriptFor, type Script, type Tier } from '../../services/ai/router';
 import type { CourseBrief } from './course-ai';
+import { clipKey, isVoice } from './course-narration.service';
 import { CourseProgressService } from './course-progress.service';
 import type { Viewer } from './courses.service';
 import {
     CheckAnswersDto,
     CourseSlugParam,
+    GoalAudioParams,
+    GoalAudioQuery,
     GoalDto,
     GoalHeardDto,
     ISO_DATE,
@@ -59,6 +64,11 @@ const log = createContextLogger('CourseJourney');
  * by every learner (courses.goal_check). Per learner there is one lite call to structure the interview and one fast
  * call to write the plan, both counted against UsageLimits 'goal' and billed to 'courses'. Scoring, dates and the map
  * are code; reading the journey never calls a model.
+ *
+ * The tutor voice asks each check question: the English question, said the way the lesson tutor says a line in the
+ * learner's language (spokenLine, then speak: the same engine and voice as lesson narration). A clip is made the first
+ * time a learner fetches it (UsageLimits 'clip', billed to 'voice'), then stored for everyone; courses.goal_check.audio
+ * remembers which clips exist, so the check points at stored clips without asking the bucket.
  */
 
 /* ── Types (the web has the same ones in web/src/lib/courses/types.ts) ── */
@@ -75,6 +85,8 @@ export type GoalProfile = {
     language: string;
 };
 export type CheckQuestion = { id: string; q: string; options: string[]; lesson: string };
+/** A check question as the learner gets it: with the tutor voice asking it, or null when there is no voice for it. */
+export type AskedQuestion = CheckQuestion & { audio: { src: string } | null };
 /** A check question as stored: with the index of the correct option, which never leaves the server. */
 export type StoredQuestion = CheckQuestion & { answer: number };
 export type CheckResult = { score: number; total: number; known: string[]; startLesson: string };
@@ -373,6 +385,33 @@ export function tidyTranslation(raw: unknown, base: CheckQuestion[]): CheckQuest
 export const publicQuestions = (qs: (CheckQuestion | StoredQuestion)[]): CheckQuestion[] =>
     qs.map((q) => ({ id: q.id, q: q.q, options: [...q.options], lesson: q.lesson }));
 
+/** goal_check.audio: per language, question id -> the clip its voice was stored under. */
+export type CheckAudioMap = Record<string, Record<string, string>>;
+/** Where a course's question clips live in one language (AudioStore id). */
+export const checkStoreId = (courseId: string, lang: string) => `gc-${courseId}-${lang}`.toLowerCase();
+/**
+ * A question clip's name: narration's clipKey of the English question, so the language, the voice (voiceId under the
+ * current route), the narration engine and the words are all in it. A changed question or voice gets a new clip.
+ */
+export const checkClipKey = (lang: string, english: string, voice: string = voiceId(lang)) => clipKey(lang, english, voice);
+
+/**
+ * The questions with the voice attached: a clip that exists (in `made`, under the current name) points at its stored
+ * file; any other at the clip endpoint, which makes it on first fetch. Null when the language has no voice or the
+ * English question is missing.
+ */
+export function withAudio(
+    questions: CheckQuestion[],
+    o: { english: CheckQuestion[]; lang: string; voice: string; made: Record<string, string>; url: (file: string) => string; endpoint: (id: string, key: string) => string },
+): AskedQuestion[] {
+    return questions.map((q) => {
+        const en = isVoice(o.lang) ? o.english.find((e) => e.id === q.id) : undefined;
+        if (!en?.q) return { ...q, audio: null };
+        const key = checkClipKey(o.lang, en.q, o.voice);
+        return { ...q, audio: { src: o.made[q.id] === key ? o.url(`${key}.mp3`) : o.endpoint(q.id, key) } };
+    });
+}
+
 /** The interview's answers and the lite model's reading of them as a goal profile. */
 export function heardProfile(a: GoalAnswersDto, ai: { outcome?: unknown; deadline?: unknown }, language: string, today: string): GoalProfile {
     return {
@@ -493,11 +532,15 @@ type GoalRow = { id: string; profile: GoalProfile; check_result: CheckResult | n
 
 /** goal_check's key for a language: "en" holds the answers; others are "<code>" (native script) or "<code>-l". */
 const checkKey = (lang: string, script: Script) => (lang === 'en-IN' ? 'en' : script === 'latin' ? `${lang}-l` : lang);
+/** The clips already made for a course's check (goal_check.audio; never a checkKey, which always has a language). */
+const audioMapOf = (gc: CourseRow['goal_check']): CheckAudioMap => ((gc as { audio?: CheckAudioMap } | null)?.audio ?? {}) as CheckAudioMap;
+const apiBase = () => (process.env.API_PUBLIC_URL || readClarifyConfig().publicApiBase).replace(/\/+$/, '');
 const PLAN_VERSION = 1;
 
 @Injectable()
 export class CourseJourneyService {
     private writing = new Map<string, Promise<CheckQuestion[]>>();
+    private voicing = new Map<string, Promise<Buffer>>();
 
     constructor(
         @InjectDataSource() private readonly db: DataSource,
@@ -595,23 +638,144 @@ export class CourseJourneyService {
      * week 1's lessons (fast tier), translated once per language, stored in courses.goal_check. Empty while week 1
      * has no lessons planned.
      */
-    async check(slug: string, lang: string, scriptAsked?: string): Promise<{ questions: CheckQuestion[] }> {
+    async check(slug: string, lang: string, scriptAsked?: string): Promise<{ questions: AskedQuestion[] }> {
         const c = await this.course(slug);
         const script = scriptFor(lang, scriptAsked);
         const key = checkKey(lang, script);
         const hit = c.goal_check?.[key]?.questions;
-        if (hit?.length) return { questions: publicQuestions(hit) };
+        if (hit?.length) return { questions: await this.voiced(c, lang, publicQuestions(hit)) };
         const flight = `${c.id}/${key}`;
         let p = this.writing.get(flight);
         if (!p) {
             p = this.writeCheck(c, lang, script, key).finally(() => this.writing.delete(flight));
             this.writing.set(flight, p);
         }
+        let questions: CheckQuestion[];
         try {
-            return { questions: await p };
+            questions = await p;
         } catch (err) {
             unavailable(err);
         }
+        return { questions: await this.voiced(c, lang, questions) };
+    }
+
+    /** The voice for each question (withAudio). Reads goal_check again only when the English questions were just written. */
+    private async voiced(c: CourseRow, lang: string, questions: CheckQuestion[]): Promise<AskedQuestion[]> {
+        if (!questions.length) return [];
+        let gc = c.goal_check;
+        if (!gc?.en?.questions?.length) {
+            const [row] = await this.db.query(`SELECT goal_check FROM courses WHERE id = $1`, [c.id]);
+            gc = row?.goal_check ?? null;
+        }
+        const store = this.audio();
+        const sid = checkStoreId(c.id, lang);
+        const base = apiBase();
+        return withAudio(questions, {
+            english: (gc?.en?.questions as CheckQuestion[] | undefined) ?? [],
+            lang,
+            voice: voiceId(lang),
+            made: audioMapOf(gc)[lang] ?? {},
+            url: (file) => store.url(sid, file),
+            endpoint: (id, key) =>
+                `${base}/courses/${encodeURIComponent(c.slug)}/goal/check/${encodeURIComponent(id)}/audio?lang=${encodeURIComponent(lang)}&v=${key}`,
+        });
+    }
+
+    private audio() {
+        return new AudioStore(readClarifyConfig());
+    }
+
+    /**
+     * One check question's clip (GET goal/check/:id/audio): the English question in the course's check, spoken in
+     * `lang`. Only stored questions can be spoken. A stored clip is read back; a new one needs `maker` (a learner;
+     * 'signin' without one), takes a 'clip' slot and is recorded once however many ask at the same time. NotFound for
+     * an unknown course, question or language, and when `wanted` (the name the check handed out) is not the current
+     * clip. Throws BudgetError (503) when the voice budget is used up and LimitError (429) past the learner's clips.
+     */
+    async questionClip(slug: string, id: string, lang: string, wanted: string | undefined, maker: string | null): Promise<Buffer | 'signin'> {
+        const c = await this.course(slug);
+        const en = isVoice(lang) ? ((c.goal_check?.en?.questions as StoredQuestion[] | undefined) ?? []).find((q) => q.id === id) : undefined;
+        if (!en?.q) throw new NotFoundException('No such question.');
+        const voice = voiceId(lang);
+        const key = checkClipKey(lang, en.q, voice);
+        if (wanted && wanted !== key) throw new NotFoundException('No such question.');
+        const store = this.audio();
+        const sid = checkStoreId(c.id, lang);
+        const file = `${key}.mp3`;
+        const made = audioMapOf(c.goal_check)[lang]?.[id] === key;
+        // Not in the map yet (an update lost, say): one existence check before paying for the clip again.
+        if (made || (await store.has(sid, file))) {
+            const local = await store.read(sid, file);
+            const mp3 =
+                local ??
+                (await fetch(store.url(sid, file), { signal: AbortSignal.timeout(15_000) })
+                    .then(async (r) => (r.ok ? Buffer.from(await r.arrayBuffer()) : null))
+                    .catch(() => null));
+            if (mp3) {
+                if (!made) await this.remember(c.id, lang, id, key, 0);
+                return mp3;
+            }
+            // Listed but unreadable (a deleted object): recorded again below.
+        }
+        const flight = `${c.id}/${lang}/${key}`;
+        let p = this.voicing.get(flight);
+        if (!p) {
+            if (!maker) return 'signin';
+            const used = await this.limits.take('clip', maker);
+            p = this.recordQuestion(c, lang, id, key, voice, en.q)
+                .catch(async (err) => {
+                    await this.limits.release(used);
+                    throw err;
+                })
+                .finally(() => this.voicing.delete(flight));
+            this.voicing.set(flight, p);
+        }
+        return p;
+    }
+
+    private async recordQuestion(c: CourseRow, lang: string, id: string, wanted: string, voice: string, english: string): Promise<Buffer> {
+        const t0 = Date.now();
+        const signal = AbortSignal.timeout(90_000);
+        // Said as the lesson tutor says a line in the language (English unchanged), then spoken in the same voice.
+        const said = lang === 'en-IN' ? null : await spokenLine(english, lang, { signal, feature: 'voice' });
+        const spoken = said?.line ?? english;
+        const { mp3, chars, voice: spokeIn } = await speak(spoken, lang, 'voice', signal);
+        // Another voice answered (Sarvam failed on the sarvam route): stored under that voice's name and not listed, so
+        // the check never mixes two voices; the next fetch asks the right voice again.
+        const key = spokeIn === voice ? wanted : checkClipKey(lang, english, spokeIn);
+        if (key !== wanted) log.warn('check question voiced in another voice', { course: c.slug, lang, wanted: voice, got: spokeIn });
+        await this.audio().put(checkStoreId(c.id, lang), `${key}.mp3`, mp3);
+        const usd = ttsUsd(chars, languageOf(lang).tts) + (said?.model ? chatUsd(said.usage, said.model) : 0);
+        await this.remember(c.id, lang, id, key === wanted ? key : null, usd);
+        log.info('check question voiced', {
+            course: c.slug,
+            question: id,
+            lang,
+            voice: spokeIn,
+            chars,
+            spoken: spoken.slice(0, 300),
+            kb: Math.round(mp3.length / 1024),
+            usd: Number(usd.toFixed(5)),
+            sec: Math.round((Date.now() - t0) / 100) / 10,
+        });
+        return mp3;
+    }
+
+    /** Lists a made clip in goal_check.audio (when `key` is set) and adds its cost to the course. */
+    private async remember(courseId: string, lang: string, id: string, key: string | null, usd: number) {
+        if (!key) {
+            await this.db.query(`UPDATE courses SET cost_usd = cost_usd + $2 WHERE id = $1`, [courseId, usd]);
+            return;
+        }
+        await this.db.query(
+            `UPDATE courses SET cost_usd = cost_usd + $5, goal_check = jsonb_set(
+                jsonb_set(COALESCE(goal_check, '{}'::jsonb), '{audio}', COALESCE(goal_check->'audio', '{}'::jsonb), true),
+                ARRAY['audio', $2::text],
+                COALESCE(goal_check->'audio'->$2::text, '{}'::jsonb) || jsonb_build_object($3::text, $4::text),
+                true)
+             WHERE id = $1`,
+            [courseId, lang, id, key, usd],
+        );
     }
 
     private async canonical(c: CourseRow): Promise<StoredQuestion[]> {
@@ -864,6 +1028,32 @@ export class CourseJourneyController {
         if (!req.coachUser) throw new UnauthorizedException('Tell us your goal first.');
         res.setHeader('Cache-Control', 'private, no-store');
         return ok('Quick check.', await this.journeys.check(p.slug, q.lang ?? 'en-IN', q.script));
+    }
+
+    /**
+     * The tutor voice asking one check question (audio/mpeg, immutable). A stored clip plays for anyone; a new one is
+     * made for a learner (401 without one), 429 past their daily clips, 503 when the voice budget is used up. Only the
+     * course's stored questions can be spoken.
+     */
+    @Get(':slug/goal/check/:id/audio')
+    @UseGuards(OptionalLearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 60 } })
+    async checkAudio(@Req() req: MaybeAuthed, @Param() p: GoalAudioParams, @Query() q: GoalAudioQuery, @Res() res: Response) {
+        const fail = (status: number, message: string) => res.status(status).setHeader('Cache-Control', 'no-store').json({ statusCode: status, message });
+        try {
+            const mp3 = await this.journeys.questionClip(p.slug, p.id, q.lang, q.v, req.coachUser?.id ?? null);
+            if (mp3 === 'signin') return fail(HttpStatus.UNAUTHORIZED, 'Tell us your goal first.');
+            res.setHeader('Content-Type', 'audio/mpeg');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+            return res.end(mp3);
+        } catch (err: any) {
+            if (err instanceof NotFoundException) return fail(HttpStatus.NOT_FOUND, 'Not found');
+            if (err instanceof LimitError || err instanceof BudgetError) return fail(err.getStatus(), err.message);
+            log.error('check question audio failed', { course: p.slug, question: p.id, lang: q.lang, err: String(err?.message ?? err).slice(0, 300) });
+            return fail(HttpStatus.SERVICE_UNAVAILABLE, 'The voice is not available right now.');
+        }
     }
 
     @Post(':slug/goal/check')

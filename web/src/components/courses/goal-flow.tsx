@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { AnimatePresence, m } from "motion/react";
-import { ArrowLeft, ArrowRight, Check, Clock, CornerDownLeft, Flag, Loader2, PenLine, Play, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Clock, CornerDownLeft, Flag, Loader2, PenLine, Play, RotateCcw, Sparkles, Volume2, VolumeX, X } from "lucide-react";
 import { useCoachUser } from "@/lib/session";
 import { LANGUAGES } from "@/lib/lang";
 import type { CheckQuestion, CheckResult, GoalAnswers, GoalProfile, Journey, Plan } from "@/lib/courses/types";
 import { cn } from "@/lib/utils";
+import { Orb } from "@/components/v2/learn/tutor/orb";
 import { GoalApiError, journeyCall } from "./journey";
 
 /* ── The questions ──────────────────────────────────────────────────── */
@@ -96,6 +97,7 @@ export function GoalFlow({
   const [step, setStep] = useState<Step>(() => (journey.plan ? { k: "age" } : journey.check ? { k: "busy", label: "plan" } : journey.profile ? { k: "busy", label: "check" } : { k: "age" }));
   const sheet = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
+  const voice = useQuestionVoice();
 
   useEffect(() => {
     opener.current = document.activeElement;
@@ -355,6 +357,8 @@ export function GoalFlow({
             {step.k === "check" && questions[step.i] && (
               <CheckStep
                 q={questions[step.i]}
+                next={questions[step.i + 1]?.audio?.src ?? null}
+                voice={voice}
                 i={step.i}
                 n={questions.length}
                 picked={picks[questions[step.i].id]}
@@ -770,18 +774,64 @@ function Pill({ id, on, onClick, children }: { id?: string; on: boolean; onClick
 
 /* ── The quick check ────────────────────────────────────────────────── */
 
-function CheckStep({ q, i, n, picked, onPick, onBack, onSkip }: { q: CheckQuestion; i: number; n: number; picked?: number; onPick: (c: number) => void; onBack?: () => void; onSkip: () => void }) {
-  // Number keys pick an option.
+function CheckStep({
+  q,
+  next,
+  voice,
+  i,
+  n,
+  picked,
+  onPick,
+  onBack,
+  onSkip,
+}: {
+  q: CheckQuestion;
+  /** The next question's clip, fetched once this one starts speaking. */
+  next: string | null;
+  voice: QuestionVoice;
+  i: number;
+  n: number;
+  picked?: number;
+  onPick: (c: number) => void;
+  onBack?: () => void;
+  onSkip: () => void;
+}) {
+  const src = q.audio?.src ?? null;
+  const { on, state, play, stop, preload } = voice;
+  // The voice asks the question when it appears; leaving the question (answer, back, skip, close) stops it.
+  useEffect(() => {
+    if (!on || !src) return;
+    play(src);
+    return stop;
+  }, [src, on, play, stop]);
+  useEffect(() => {
+    if (on && state === "speaking") preload(next);
+  }, [on, state, next, preload]);
+  const pick = useCallback(
+    (k: number) => {
+      stop();
+      onPick(k);
+    },
+    [stop, onPick],
+  );
+  // Number keys pick an option; R asks the question again.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if ((e.key === "r" || e.key === "R") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (on && src) {
+          e.preventDefault();
+          play(src);
+        }
+        return;
+      }
       const k = Number(e.key);
-      if (Number.isInteger(k) && k >= 1 && k <= q.options.length) onPick(k - 1);
+      if (Number.isInteger(k) && k >= 1 && k <= q.options.length) pick(k - 1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [q, onPick]);
+  }, [q, pick, on, src, play]);
   return (
     <div className="flex flex-1 flex-col">
       <QuickFocus />
@@ -795,6 +845,7 @@ function CheckStep({ q, i, n, picked, onPick, onBack, onSkip }: { q: CheckQuesti
           ))}
         </ol>
       </div>
+      {src && <VoiceBar voice={voice} src={src} />}
       <h2 id="goal-step-title" tabIndex={-1} className="mt-5 text-[clamp(1.6rem,4.6vw,2.4rem)] font-semibold leading-[1.15] tracking-[-0.02em] focus:outline-none">
         {q.q}
       </h2>
@@ -804,7 +855,7 @@ function CheckStep({ q, i, n, picked, onPick, onBack, onSkip }: { q: CheckQuesti
           <button
             key={k}
             type="button"
-            onClick={() => onPick(k)}
+            onClick={() => pick(k)}
             aria-pressed={picked === k}
             className={cn(
               "flex items-start gap-3 rounded-[18px] border-2 border-[var(--lv2-ink)] px-4 py-4 text-left text-[17px] font-medium shadow-[0_4px_0_var(--lv2-ink)] transition active:translate-y-[3px] active:shadow-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lv2-ink)]",
@@ -818,7 +869,15 @@ function CheckStep({ q, i, n, picked, onPick, onBack, onSkip }: { q: CheckQuesti
       </div>
       <div className="mt-8 flex flex-wrap items-center gap-4">
         {onBack && (
-          <button type="button" onClick={onBack} className={cn(BTN, BTN_GHOST, "px-4")} aria-label="Previous question">
+          <button
+            type="button"
+            onClick={() => {
+              stop();
+              onBack();
+            }}
+            className={cn(BTN, BTN_GHOST, "px-4")}
+            aria-label="Previous question"
+          >
             <ArrowLeft aria-hidden size={17} />
           </button>
         )}
@@ -826,6 +885,209 @@ function CheckStep({ q, i, n, picked, onPick, onBack, onSkip }: { q: CheckQuesti
           Skip the quiz
         </button>
       </div>
+    </div>
+  );
+}
+
+/* ── The tutor voice asking the quick check ─────────────────────────── */
+
+const VOICE_KEY = "heyy-voice-questions";
+type VoiceState = "idle" | "loading" | "speaking" | "blocked" | "failed";
+type QuestionVoice = {
+  /** The learner wants questions read aloud (remembered in localStorage). */
+  on: boolean;
+  state: VoiceState;
+  /** 0-1 loudness for the orb while speaking. */
+  level: RefObject<number>;
+  play: (src: string) => void;
+  stop: () => void;
+  toggle: () => void;
+  /** Fetches one clip ahead (only the latest one asked for). */
+  preload: (src: string | null) => void;
+};
+
+const reducedMotion = () => typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+/* The audio elements are changed only here, outside the hook. */
+type Handlers = { playing: () => void; ended: () => void; pause: () => void; error: () => void };
+function listen(a: HTMLAudioElement, h: Handlers | null) {
+  a.onplaying = h?.playing ?? null;
+  a.onended = h?.ended ?? null;
+  a.onpause = h?.pause ?? null;
+  a.onerror = h?.error ?? null;
+}
+/** Starts `src` from the beginning (the same clip again is not fetched again). */
+function cue(a: HTMLAudioElement, src: string) {
+  if (a.getAttribute("src") !== src) a.src = src;
+  else a.currentTime = 0;
+  return a.play();
+}
+function fetchAhead(a: HTMLAudioElement, src: string) {
+  if (a.getAttribute("src") === src) return;
+  a.preload = "auto";
+  a.src = src;
+  a.load();
+}
+function release(a: HTMLAudioElement | null) {
+  if (!a) return;
+  listen(a, null);
+  a.pause();
+  a.removeAttribute("src");
+  a.load();
+}
+
+/**
+ * One audio element for the whole check (reused, so a browser that allowed the first clip allows the next) and one
+ * for the clip ahead. A play() the browser refuses leaves the state "blocked": the step then offers a button. The
+ * options never wait for the voice. Everything stops when the sheet closes.
+ */
+function useQuestionVoice(): QuestionVoice {
+  const player = useRef<HTMLAudioElement | null>(null);
+  const ahead = useRef<HTMLAudioElement | null>(null);
+  const level = useRef(0);
+  const pulse = useRef(0);
+  const [on, setOn] = useState(() => {
+    try {
+      return localStorage.getItem(VOICE_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const [state, setState] = useState<VoiceState>("idle");
+
+  const quiet = useCallback(() => {
+    window.clearInterval(pulse.current);
+    pulse.current = 0;
+    level.current = 0;
+  }, []);
+
+  const stop = useCallback(() => {
+    const a = player.current;
+    if (a) {
+      listen(a, null);
+      a.pause();
+    }
+    quiet();
+    setState("idle");
+  }, [quiet]);
+
+  const play = useCallback(
+    (src: string) => {
+      if (!player.current) player.current = new Audio();
+      const a = player.current;
+      a.pause();
+      quiet();
+      setState("loading");
+      listen(a, {
+        playing: () => {
+          quiet();
+          setState("speaking");
+          // No analyser on the clip (it may come from the media bucket): the orb pulses while the voice speaks.
+          pulse.current = window.setInterval(() => (level.current = 0.35 + Math.random() * 0.4), 90);
+        },
+        ended: () => {
+          quiet();
+          setState("idle");
+        },
+        pause: () => {
+          quiet();
+          setState((s) => (s === "speaking" ? "idle" : s));
+        },
+        error: () => {
+          quiet();
+          setState("failed");
+        },
+      });
+      cue(a, src).catch((e: unknown) => {
+        if (player.current !== a || a.getAttribute("src") !== src) return;
+        const name = (e as { name?: string } | null)?.name;
+        // AbortError: stopped or replaced before it started, nothing to show.
+        if (name === "NotAllowedError") setState("blocked");
+        else if (name !== "AbortError") setState("failed");
+      });
+    },
+    [quiet],
+  );
+
+  const preload = useCallback((src: string | null) => {
+    if (!src) return;
+    if (!ahead.current) ahead.current = new Audio();
+    fetchAhead(ahead.current, src);
+  }, []);
+
+  const toggle = useCallback(() => {
+    const next = !on;
+    try {
+      localStorage.setItem(VOICE_KEY, next ? "1" : "0");
+    } catch {
+      // Storage blocked (private mode): the choice lasts for this sheet only.
+    }
+    if (!next) stop();
+    setOn(next);
+  }, [on, stop]);
+
+  useEffect(
+    () => () => {
+      window.clearInterval(pulse.current);
+      release(player.current);
+      release(ahead.current);
+    },
+    [],
+  );
+
+  return { on, state, level, play, stop, toggle, preload };
+}
+
+/** The voice controls above a check question: the speaking orb, hear it again (or hear it, when blocked), voice on/off. */
+function VoiceBar({ voice, src }: { voice: QuestionVoice; src: string }) {
+  const { on, state, level, play, toggle } = voice;
+  const [still] = useState(reducedMotion);
+  const speaking = on && state === "speaking";
+  const SMALL = "inline-flex h-10 items-center gap-2 rounded-full border px-3.5 text-[14px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lv2-ink)]";
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-2.5">
+      {on && (
+        <span aria-hidden className="grid h-10 w-10 shrink-0 place-items-center">
+          {still ? (
+            <span className={cn("grid h-9 w-9 place-items-center rounded-full", speaking ? "bg-[var(--lv2-ember)] text-white" : "bg-[var(--lv2-paper-2)] text-[var(--lv2-muted)]")}>
+              <Volume2 size={17} />
+            </span>
+          ) : (
+            <Orb size={40} level={level} mode={speaking ? "speaking" : state === "loading" ? "thinking" : "idle"} />
+          )}
+        </span>
+      )}
+      {on && state === "blocked" ? (
+        <button type="button" onClick={() => play(src)} className={cn(SMALL, "border-[var(--lv2-ink)] bg-[var(--lv2-ink)] text-[var(--lv2-paper)] hover:bg-[var(--lv2-ember)]")}>
+          <Play aria-hidden size={15} /> Hear the question
+        </button>
+      ) : on ? (
+        <button
+          type="button"
+          onClick={() => play(src)}
+          aria-keyshortcuts="R"
+          className={cn(SMALL, "border-[var(--lv2-line-strong)] bg-[var(--lv2-card)] text-[var(--lv2-ink)] hover:border-[var(--lv2-ink)]")}
+        >
+          <RotateCcw aria-hidden size={15} /> Hear it again
+          <kbd className="lv2-mono hidden rounded border border-[var(--lv2-line-strong)] px-1 text-[11px] text-[var(--lv2-muted)] sm:inline">R</kbd>
+        </button>
+      ) : null}
+      <button
+        type="button"
+        onClick={toggle}
+        aria-pressed={on}
+        title={on ? "Turn the voice off" : "Turn the voice on"}
+        className={cn(SMALL, "border-transparent px-2 hover:text-[var(--lv2-ink)]", on ? "text-[var(--lv2-ink-2)]" : "text-[var(--lv2-muted)]")}
+      >
+        {on ? <Volume2 aria-hidden size={15} /> : <VolumeX aria-hidden size={15} />}
+        <span>
+          Read aloud<span aria-hidden>{on ? ": on" : ": off"}</span>
+        </span>
+      </button>
+      {on && state === "failed" && <span className="text-[13px] text-[var(--lv2-muted)]">The voice isn&rsquo;t available right now. Read on.</span>}
+      <span role="status" className="sr-only">
+        {speaking ? "The tutor is reading the question" : ""}
+      </span>
     </div>
   );
 }

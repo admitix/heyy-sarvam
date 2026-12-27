@@ -105,6 +105,25 @@ export class LangQuery {
     script?: 'native' | 'latin';
 }
 
+/** One quick-check question's voice clip: GET courses/:slug/goal/check/:id/audio. */
+export class GoalAudioParams {
+    @Matches(SLUG)
+    slug: string;
+
+    @Matches(/^q[1-9]$/)
+    id: string;
+}
+
+export class GoalAudioQuery {
+    @IsIn(LANGS)
+    lang: (typeof LANGS)[number];
+
+    /** The clip name the check handed out; a different one means the question changed (404). */
+    @IsOptional()
+    @Matches(/^[0-9a-f]{16}$/)
+    v?: string;
+}
+
 /** Form fields sent with a spoken practice answer (the audio is the multipart "audio" part, up to two clips). */
 export class DictateDto {
     @IsIn(['lab', 'residency'])

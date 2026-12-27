@@ -185,8 +185,11 @@ export type GoalAnswers = {
   slot: GoalProfile["slot"];
   context: string;
 };
-/** One quick-check question. The answer never leaves the server. `lesson` is a lesson key, e.g. "1-2". */
-export type CheckQuestion = { id: string; q: string; options: string[]; lesson: string };
+/**
+ * One quick-check question. The answer never leaves the server. `lesson` is a lesson key, e.g. "1-2". `audio` is the
+ * tutor voice asking it (a stored clip, or the endpoint that makes it on first fetch), null when there is none.
+ */
+export type CheckQuestion = { id: string; q: string; options: string[]; lesson: string; audio?: { src: string } | null };
 export type CheckResult = {
   score: number;
   total: number;
