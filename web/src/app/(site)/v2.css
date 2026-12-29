@@ -1345,6 +1345,8 @@ html[data-lv2-theme="dark"] body:has(.lv2) {
   text-decoration-thickness: 1.5px;
   text-underline-offset: 3px;
   transition: text-decoration-color 0.2s;
+  /* A long URL as link text wraps instead of widening a phone screen. */
+  overflow-wrap: anywhere;
 }
 
 .lv2-prose a:hover {

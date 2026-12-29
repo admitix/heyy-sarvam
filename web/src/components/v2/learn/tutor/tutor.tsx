@@ -1842,12 +1842,14 @@ export function LessonTutor({
   useEffect(() => {
     offerCoachRef.current = offerCoach;
   });
+  // Offered during a check, the chip waits for the check to end: the 12 s clock runs only while it is on screen.
+  const chipVisible = coachChip != null && phase !== "checkpoint" && !gate;
   useEffect(() => {
-    if (coachChip == null) return;
+    if (!chipVisible) return;
     // Shown for 12 s (after its 0.4 s entrance); not answering counts as shown, not as dismissed.
     const t = window.setTimeout(() => setCoachChip(null), 12_400);
     return () => window.clearTimeout(t);
-  }, [coachChip]);
+  }, [chipVisible]);
   const pausedChapter = steps[index]?.chapter ?? 0;
   useEffect(() => {
     // Paused for over a minute mid-chapter (the learner's own pause, not a modal).
@@ -2922,7 +2924,7 @@ export function LessonTutor({
         )}
         {active && !practise && (
           <CoachChip
-            show={coachChip != null && phase !== "checkpoint" && !gate}
+            show={chipVisible}
             onOpen={() => {
               const t = chapters[coachChip ?? 0]?.title ?? "this";
               setCoachChip(null);
