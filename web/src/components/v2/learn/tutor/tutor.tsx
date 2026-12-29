@@ -2290,10 +2290,13 @@ export function LessonTutor({
         d.handled = true;
         return;
       }
-      if (d.action === "pause" && c.phase === "playing" && !paused.current) {
+      // Between lines too (finding the spot, a chapter card): the lesson loop holds at its next waitWhilePaused, so
+      // Hey Coach's answer is never talked over. Not in a check, which has its own turn-taking.
+      const running = c.phase === "playing" || c.phase === "loading" || c.phase === "chapter";
+      if (d.action === "pause" && running && !paused.current) {
         c.togglePause();
         d.handled = true;
-      } else if (d.action === "resume" && c.phase === "paused" && paused.current) {
+      } else if (d.action === "resume" && paused.current) {
         c.togglePause();
         d.handled = true;
       }
