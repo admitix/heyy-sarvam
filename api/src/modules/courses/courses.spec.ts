@@ -190,6 +190,7 @@ describe('per-account limits', () => {
             grade: { perDay: 10 },
             dictate: { perDay: 3 },
             document: { perDay: 1, sitePerDay: 3 },
+            check: { perDay: 40, sitePerDay: 3000 },
         });
     });
     it('refuses at the hourly, daily and site-wide limits', () => {
@@ -856,5 +857,466 @@ describe('short path: per learner only', () => {
         } finally {
             spy.mockRestore();
         }
+    });
+});
+
+/* ── "Your turn" checks ─────────────────────────────────────────────── */
+import { checkCount, checkSlots, hintGivesAway, narrationMinutes, planLines, tidyChecks } from './course-tutor';
+import {
+    CourseProgressService,
+    answerCovers,
+    attemptOf,
+    checkOutcome,
+    clipWords,
+    countActivities,
+    fixedReply,
+    goalDaysOf,
+    parseReply,
+    readDecision,
+    repairRefusal,
+    skipWords,
+    typedLanguage,
+    weekStartOf,
+    weekView,
+} from './course-progress.service';
+import { ExplainAnswerDto, ExplainCheckParams, WeekRepairDto } from './dto/courses.dto';
+import { BudgetError, istDay, ledger } from '../../services/sarvam/budget';
+import { LimitError } from '../access/usage-limits';
+import { prompts as activePrompts } from '../../prompts';
+
+const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+const chapter = (id: string, title: string, sayWords = 120) => ({ id, title, section: id, steps: [{ say: words(sayWords), find: { in: `#${id}` }, mark: 'none', visual: 'keep', covers: {} }] });
+const plan7 = () => ({
+    chapters: [
+        chapter('objectives', "What you'll be able to do"),
+        chapter('short', 'The short version'),
+        chapter('mental', 'A shop with one counter'),
+        chapter('concepts', 'Queues and workers'),
+        chapter('worked', 'Rush hour at the bakery'),
+        chapter('myths', 'More staff is not always faster'),
+        chapter('check', 'Check yourself'),
+    ],
+});
+const page7 = plan7().chapters.map((c) => ({ id: c.id, kind: c.id, title: c.title, blocks: [], hidden: [], h3: [] }));
+const rawCheck = (after: string, extra: Record<string, unknown> = {}) => ({
+    after,
+    kind: 'explain',
+    question: 'In your own words, why does a queue grow when work arrives faster than it is done?',
+    ideal: 'Work waits when it arrives faster than it is finished. The waiting line grows. It shrinks only when the rate of work goes up.',
+    points: [
+        { text: 'Arrivals faster than service make work wait', must: true },
+        { text: 'The waiting line keeps growing', must: false },
+    ],
+    hint: 'Picture the bakery counter at eight in the morning.',
+    misconceptions: ['More staff always fixes it'],
+    terms: ['queue', 'throughput', 'queue'],
+    ...extra,
+});
+
+describe('explain-back checks: count and placement', () => {
+    it('one check per six minutes of narration, at least one, at most three', () => {
+        expect(checkCount(2)).toBe(1);
+        expect(checkCount(8)).toBe(1);
+        expect(checkCount(10)).toBe(2);
+        expect(checkCount(14)).toBe(2);
+        expect(checkCount(16)).toBe(3);
+        expect(checkCount(40)).toBe(3);
+        expect(Math.round(narrationMinutes(plan7()))).toBe(6); // 7 x 120 words at 150 a minute
+    });
+    it('never after the first or last chapter, a generic chapter or a section that is not an idea', () => {
+        expect(checkSlots(plan7(), page7)).toEqual(['mental', 'concepts', 'worked', 'myths']);
+        // Without the page, the titles still rule out the generic chapters.
+        expect(checkSlots(plan7())).toEqual(['mental', 'concepts', 'worked', 'myths']);
+    });
+    it('a chapter titled "Myths ..." may take a check', () => {
+        const plan = plan7();
+        plan.chapters[5].title = 'Myths about queues';
+        expect(checkSlots(plan, page7)).toContain('myths');
+        expect(checkSlots(plan)).toContain('myths');
+    });
+    it('a hint must not give a key point away', () => {
+        const points = [{ text: 'Arrivals faster than service make work wait' }];
+        expect(hintGivesAway('Picture the bakery counter at eight in the morning.', points)).toBe(false);
+        expect(hintGivesAway('Arrivals faster than service make work wait.', points)).toBe(true);
+    });
+});
+
+describe('explain-back checks: tidyChecks', () => {
+    it('keeps good checks in chapter order with ids cp1.., distinct terms and a must point', () => {
+        const { checks, problems } = tidyChecks({ checks: [rawCheck('worked'), rawCheck('mental', { points: [{ text: 'a b c' }, { text: 'd e f' }] })] }, plan7(), page7, 3);
+        expect(problems).toEqual([]);
+        expect(checks.map((c) => [c.id, c.after])).toEqual([
+            ['cp1', 'mental'],
+            ['cp2', 'worked'],
+        ]);
+        expect(checks[0].points).toEqual([
+            { id: 'p1', text: 'a b c', must: true },
+            { id: 'p2', text: 'd e f', must: false },
+        ]);
+        expect(checks[1].terms).toEqual(['queue', 'throughput']);
+    });
+    it('drops checks after a disallowed chapter, two in a row, too many, long questions and too few points', () => {
+        const raw = [
+            rawCheck('objectives'),
+            rawCheck('check'),
+            rawCheck('mental'),
+            rawCheck('concepts'),
+            rawCheck('worked', { question: words(31) }),
+            rawCheck('myths', { points: [{ text: 'only one', must: true }] }),
+        ];
+        const { checks, problems } = tidyChecks(raw, plan7(), page7, 3);
+        expect(checks.map((c) => c.after)).toEqual(['mental']);
+        expect(problems.length).toBe(5);
+        expect(tidyChecks([rawCheck('mental'), rawCheck('worked'), rawCheck('myths')], plan7(), page7, 1).checks).toHaveLength(1);
+    });
+    it('replaces a hint that gives the answer away, makes the question speakable and caps the model answer', () => {
+        const { checks } = tidyChecks(
+            [rawCheck('worked', { hint: 'Arrivals faster than service make work wait.', question: 'Why does the *queue* grow?', ideal: 'One. Two. Three. Four.' })],
+            plan7(),
+            page7,
+        );
+        expect(checks[0].hint).toBe('Think back to what we just said about Rush hour at the bakery.');
+        expect(checks[0].question).toBe('Why does the queue grow?');
+        expect(checks[0].ideal).toBe('One. Two. Three.');
+    });
+    it('survives garbage', () => {
+        expect(tidyChecks(null, plan7()).checks).toEqual([]);
+        expect(tidyChecks({ checks: [1, 'x', {}] }, plan7()).checks).toEqual([]);
+    });
+    it('the question is a narration line (kind check); older plans are unchanged', () => {
+        const plan = { ...plan7(), explainChecks: tidyChecks([rawCheck('mental')], plan7(), page7).checks };
+        const lines = planLines(plan as any);
+        expect(lines.filter((l) => l.kind === 'check').map((l) => l.text)).toEqual([plan.explainChecks[0].question]);
+        expect(planLines(plan7() as any).map((l) => l.text)).toEqual(lines.filter((l) => l.kind !== 'check').map((l) => l.text));
+    });
+});
+
+describe('explain-back answers: the outcome ladder', () => {
+    const pts = (a: boolean | null, b: boolean | null) => [
+        { must: true, covered: a },
+        { must: false, covered: b },
+    ];
+    it('reads skip and "I don\'t know" in English, Hinglish and Indian scripts, only in short answers', () => {
+        expect(skipWords('Skip')).toBe('skip');
+        expect(skipWords('aage badho')).toBe('skip');
+        expect(skipWords('pata nahi')).toBe('dont_know');
+        expect(skipWords('Mujhe nahi pata, sorry!')).toBe('dont_know');
+        expect(skipWords("I don't know")).toBe('dont_know');
+        expect(skipWords('पता नहीं')).toBe('dont_know');
+        expect(skipWords('தெரியாது')).toBe('dont_know');
+        expect(skipWords('   ')).toBe('dont_know');
+        expect(skipWords('A queue grows because work arrives faster than it is done')).toBeNull();
+        expect(skipWords("I don't know exactly but I think the arrivals are faster than the service so it grows")).toBeNull();
+    });
+    it('covered needs every must point and half of all points', () => {
+        expect(answerCovers(pts(true, false))).toBe(true);
+        expect(answerCovers(pts(false, true))).toBe(false);
+        expect(answerCovers([{ must: true, covered: true }, { must: false, covered: false }, { must: false, covered: false }])).toBe(false);
+    });
+    it('scored: covered, else retry with the hint, then reveal; off topic redirects', () => {
+        expect(checkOutcome({ attempt: 1, intent: 'answer', scored: true, points: pts(true, true) })).toBe('covered');
+        expect(checkOutcome({ attempt: 1, intent: 'answer', scored: true, points: pts(false, true) })).toBe('retry');
+        expect(checkOutcome({ attempt: 2, intent: 'answer', scored: true, points: pts(false, true) })).toBe('reveal');
+        expect(checkOutcome({ attempt: 1, intent: 'off_topic', scored: true, points: pts(false, false) })).toBe('redirect');
+    });
+    it('skip and "I don\'t know": retry first, reveal second, scored or not', () => {
+        for (const scored of [true, false]) {
+            expect(checkOutcome({ attempt: 1, intent: 'dont_know', scored, points: pts(null, null) })).toBe('retry');
+            expect(checkOutcome({ attempt: 2, intent: 'skip', scored, points: pts(null, null) })).toBe('reveal');
+        }
+    });
+    it('lenient when not scored: never a retry or a redirect for the content', () => {
+        expect(checkOutcome({ attempt: 1, intent: 'answer', scored: false, points: pts(null, null) })).toBe('covered');
+        expect(checkOutcome({ attempt: 1, intent: 'off_topic', scored: false, points: pts(null, null) })).toBe('covered');
+    });
+    it('reads Prism: covered at 0.6, intent at 0.5, misconception at 0.6', () => {
+        const check = { points: [{ id: 'p1', text: 'a', must: true }, { id: 'p2', text: 'b', must: false }] };
+        const r = readDecision(check, {
+            kp_p1: { type: 'noul', noul: 0.61 },
+            kp_p2: { type: 'noul', noul: 0.59 },
+            misconception: { type: 'noul', noul: 0.7 },
+            intent: { type: 'choice', choice: 'off_topic', confidence: 0.4, probabilities: { off_topic: 0.4, answer: 0.35 } },
+        });
+        expect(r.points).toEqual([
+            { id: 'p1', covered: true, p: 0.61 },
+            { id: 'p2', covered: false, p: 0.59 },
+        ]);
+        expect(r.intent).toBe('answer');
+        expect(r.misconception).toBe(true);
+        expect(readDecision(check, {}).points[0]).toEqual({ id: 'p1', covered: null, p: null });
+    });
+    it('two answers per check in 15 minutes', () => {
+        expect([attemptOf(0), attemptOf(1), attemptOf(2), attemptOf(5)]).toEqual([1, 2, null, null]);
+    });
+    it('reply parsing: JSON say/show, plain text, symbols out, at most 45 words', () => {
+        expect(parseReply('{"say": "बहुत बढ़िया, queue सही है।", "show": "Bahut badhiya, queue sahi hai."}')).toEqual({ say: 'बहुत बढ़िया, queue सही है।', show: 'Bahut badhiya, queue sahi hai.' });
+        expect(parseReply('Nice **work**.')).toEqual({ say: 'Nice work .', show: 'Nice work .' });
+        expect(parseReply('')).toBeNull();
+        expect(clipWords(words(60)).split(' ')).toHaveLength(45);
+        expect(fixedReply('retry', { hint: 'Think of the counter.', ideal: 'x' }, true).show).toBe('Think of the counter. Try once more.');
+    });
+    it('a typed answer with no language is read by its script', () => {
+        expect(typedLanguage('queue लंबी होती है')).toBe('hi-IN');
+        expect(typedLanguage('வரிசை')).toBe('ta-IN');
+        expect(typedLanguage('queue badhti hai')).toBe('en-IN');
+    });
+});
+
+describe('explain-back answers: the service', () => {
+    const check = { ...tidyChecks([rawCheck('mental')], plan7(), page7).checks[0] };
+    const lessonRow = { id: '11111111-1111-4111-8111-111111111111', n: 1, status: 'ready', title: 'Queues', week: 1, tutor: { ...plan7(), explainChecks: [check] } };
+    const make = (recent: number, accounts = true) => {
+        const inserted: unknown[][] = [];
+        const updated: unknown[][] = [];
+        const dropped: unknown[][] = [];
+        const query = jest.fn(async (sql: string, params: unknown[]) => {
+            if (/FROM course_lessons l/.test(sql)) return [lessonRow];
+            if (/count\(\*\)::int AS n FROM explain_check_attempts/.test(sql)) return [{ n: recent }];
+            if (/INSERT INTO explain_check_attempts/.test(sql)) return inserted.push(params), [{ id: 'row1' }];
+            if (/UPDATE explain_check_attempts/.test(sql)) return updated.push(params), [];
+            if (/DELETE FROM explain_check_attempts/.test(sql)) return dropped.push(params), [];
+            return [];
+        });
+        const db = { query, transaction: jest.fn(async (fn: (m: any) => Promise<unknown>) => fn({ query })) };
+        const access = Object.assign(new OpenAccessPolicy(db as any), { accounts });
+        const limits = { take: jest.fn(async () => 'u1'), release: jest.fn(async () => undefined) };
+        return { svc: new CourseProgressService(db as any, access as any, limits as any), inserted, updated, dropped, limits, db };
+    };
+    const who = { id: '22222222-2222-4222-8222-222222222222', account: false };
+    const input = { lang: 'en-IN', style: 'teacher' as const };
+    it('a skip is recorded without AI and ends the check', async () => {
+        const { svc, inserted, limits } = make(0);
+        const r: any = await svc.answerCheck(who, lessonRow.id, 'cp1', { ...input, skip: true });
+        expect(r.data).toMatchObject({ outcome: 'skipped', done: true, attempt: 1, reply: { text: '', audio: null } });
+        expect(inserted[0].slice(3, 6)).toEqual([1, 'skipped', 'skip']);
+        expect(limits.take).not.toHaveBeenCalled();
+    });
+    it('the third answer in 15 minutes is refused (409 done); an unknown check is 404', async () => {
+        expect(await make(2).svc.answerCheck(who, lessonRow.id, 'cp1', { ...input, text: 'x' })).toMatchObject({ status: 409, code: 'done' });
+        expect(await make(0).svc.answerCheck(who, lessonRow.id, 'cp2', { ...input, text: 'x' })).toMatchObject({ status: 404, code: 'lesson' });
+    });
+    it('a spoken answer needs an account when accounts exist; an empty answer is 400', async () => {
+        const audio = { buffer: Buffer.from('x'), mimetype: 'audio/webm' };
+        expect(await make(0).svc.answerCheck(who, lessonRow.id, 'cp1', { ...input, audio })).toMatchObject({ status: 401, code: 'signin' });
+        expect(await make(0).svc.answerCheck(who, lessonRow.id, 'cp1', { ...input, text: '  ' })).toMatchObject({ status: 400, code: 'empty' });
+    });
+});
+
+describe('explain-back answers: the paid path', () => {
+    const check = { ...tidyChecks([rawCheck('mental')], plan7(), page7).checks[0] };
+    const lessonRow = { id: '11111111-1111-4111-8111-111111111111', n: 1, status: 'ready', title: 'Queues', week: 1, tutor: { ...plan7(), explainChecks: [check] } };
+    const who = { id: '22222222-2222-4222-8222-222222222222', account: false };
+    const input = { lang: 'en-IN', style: 'teacher' as const, text: 'Work piles up because it comes in faster than the counter can finish it' };
+    const make = (accounts = true) => {
+        const sqls: string[] = [];
+        const inserted: unknown[][] = [];
+        const updated: unknown[][] = [];
+        const dropped: unknown[][] = [];
+        const query = jest.fn(async (sql: string, params: unknown[]) => {
+            sqls.push(sql);
+            if (/FROM course_lessons l/.test(sql)) return [lessonRow];
+            if (/count\(\*\)::int AS n FROM explain_check_attempts/.test(sql)) return [{ n: 0 }];
+            if (/INSERT INTO explain_check_attempts/.test(sql)) return inserted.push(params), [{ id: 'row1' }];
+            if (/UPDATE explain_check_attempts/.test(sql)) return updated.push(params), [];
+            if (/DELETE FROM explain_check_attempts/.test(sql)) return dropped.push(params), [];
+            return [];
+        });
+        const db = { query, transaction: jest.fn(async (fn: (m: any) => Promise<unknown>) => fn({ query })) };
+        const access = Object.assign(new OpenAccessPolicy(db as any), { accounts });
+        const limits = { take: jest.fn(async () => 'u1'), release: jest.fn(async () => undefined) };
+        return { svc: new CourseProgressService(db as any, access as any, limits as any), sqls, inserted, updated, dropped, limits };
+    };
+    const ok = { text: '{"say": "Thanks.", "show": "Thanks."}', usage: {} as any, model: 'x', finishReason: 'stop' };
+    afterEach(() => jest.restoreAllMocks());
+
+    it('claims the attempt under an advisory lock, before counting, inside one transaction', async () => {
+        jest.spyOn(ledger, 'ensure').mockResolvedValue(undefined);
+        jest.spyOn(sarvam, 'decide').mockRejectedValue(new Error('down'));
+        jest.spyOn(sarvam, 'llmGenerate').mockResolvedValue(ok);
+        const { svc, sqls, inserted, updated } = make();
+        await svc.answerCheck(who, lessonRow.id, 'cp1', input);
+        const lock = sqls.findIndex((q) => /pg_advisory_xact_lock/.test(q));
+        const count = sqls.findIndex((q) => /count\(\*\)::int AS n FROM explain_check_attempts/.test(q));
+        const insert = sqls.findIndex((q) => /INSERT INTO explain_check_attempts/.test(q));
+        expect(lock).toBeGreaterThan(-1);
+        expect(lock).toBeLessThan(count);
+        expect(count).toBeLessThan(insert);
+        expect(inserted[0].slice(3, 6)).toEqual([1, 'pending', 'text']);
+        expect(updated[0].slice(0, 2)).toEqual(['row1', 'covered']);
+    });
+    it('checks the budget before taking a daily answer; a budget refusal takes nothing and drops the claim', async () => {
+        const order: string[] = [];
+        jest.spyOn(ledger, 'ensure').mockImplementation(async () => void order.push('ensure'));
+        jest.spyOn(sarvam, 'decide').mockRejectedValue(new Error('down'));
+        jest.spyOn(sarvam, 'llmGenerate').mockResolvedValue(ok);
+        const a = make();
+        a.limits.take.mockImplementation(async () => (order.push('take'), 'u1'));
+        await a.svc.answerCheck(who, lessonRow.id, 'cp1', input);
+        expect(order).toEqual(['ensure', 'take']);
+
+        jest.spyOn(ledger, 'ensure').mockRejectedValue(new BudgetError('paused', 'coach'));
+        const b = make();
+        expect(await b.svc.answerCheck(who, lessonRow.id, 'cp1', input)).toMatchObject({ status: 503, code: 'budget' });
+        expect(b.limits.take).not.toHaveBeenCalled();
+        expect(b.dropped).toEqual([['row1']]);
+    });
+    it('the daily limit refuses with 429 limit and drops the claim; nothing to give back', async () => {
+        jest.spyOn(ledger, 'ensure').mockResolvedValue(undefined);
+        const { svc, limits, dropped } = make();
+        limits.take.mockRejectedValue(new LimitError('check'));
+        expect(await svc.answerCheck(who, lessonRow.id, 'cp1', input)).toMatchObject({ status: 429, code: 'limit' });
+        expect(limits.release).not.toHaveBeenCalled();
+        expect(dropped).toEqual([['row1']]);
+    });
+    it('a failed turn gives the daily answer back and drops the claim (503 provider)', async () => {
+        jest.spyOn(ledger, 'ensure').mockResolvedValue(undefined);
+        jest.spyOn(sarvam, 'transcribe').mockRejectedValue(new Error('asr down'));
+        const { svc, limits, dropped, updated } = make();
+        const r = await svc.answerCheck({ ...who, account: true }, lessonRow.id, 'cp1', { ...input, text: undefined, audio: { buffer: Buffer.alloc(4000), mimetype: 'audio/webm' } });
+        expect(r).toMatchObject({ status: 503, code: 'provider' });
+        expect(limits.release).toHaveBeenCalledWith('u1');
+        expect(dropped).toEqual([['row1']]);
+        expect(updated).toHaveLength(0);
+    });
+    it('nothing heard gives the daily answer back and is not an attempt (400 empty)', async () => {
+        jest.spyOn(ledger, 'ensure').mockResolvedValue(undefined);
+        jest.spyOn(sarvam, 'transcribe').mockResolvedValue({ text: '  ', language: 'en-IN' } as any);
+        const { svc, limits, dropped } = make();
+        const r = await svc.answerCheck({ ...who, account: true }, lessonRow.id, 'cp1', { ...input, text: undefined, audio: { buffer: Buffer.alloc(4000), mimetype: 'audio/webm' } });
+        expect(r).toMatchObject({ status: 400, code: 'empty' });
+        expect(limits.release).toHaveBeenCalledWith('u1');
+        expect(dropped).toEqual([['row1']]);
+    });
+    it('when the 20 s turn budget runs out: unscored, a neutral reply with the model answer, never praise', async () => {
+        jest.spyOn(ledger, 'ensure').mockResolvedValue(undefined);
+        jest.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort(new DOMException('The operation timed out.', 'TimeoutError')));
+        const decide = jest.spyOn(sarvam, 'decide').mockImplementation(async (_s, _q, _f, signal) => {
+            throw signal?.reason ?? new Error('aborted');
+        });
+        jest.spyOn(sarvam, 'llmGenerate').mockImplementation(async (o: any) => {
+            throw o.signal?.reason ?? new Error('aborted');
+        });
+        const { svc, limits, updated } = make();
+        const r: any = await svc.answerCheck(who, lessonRow.id, 'cp1', input);
+        expect(decide).toHaveBeenCalled();
+        expect(r.data).toMatchObject({ outcome: 'covered', scored: false, done: true, attempt: 1 });
+        expect(r.data.reply.text).toBe(`Thanks. In short: ${check.ideal} Let us carry on.`);
+        expect(r.data.reply.text).not.toMatch(/well|great|good|nice/i);
+        expect(r.data.points.every((p: any) => p.covered === null)).toBe(true);
+        expect(limits.release).not.toHaveBeenCalled();
+        expect(updated[0].slice(0, 2)).toEqual(['row1', 'covered']);
+    });
+    it('an unscored answer is never praised: the reply prompt, the fixed line and no tease', async () => {
+        jest.spyOn(ledger, 'ensure').mockResolvedValue(undefined);
+        // A non-Prism provider answered: the answer is not scored.
+        jest.spyOn(sarvam, 'decide').mockResolvedValue({ answers: { kp_p1: { type: 'noul', noul: 0.9 } } as any, tokens: 1, model: 'gemini-x' });
+        const gen = jest.spyOn(sarvam, 'llmGenerate').mockResolvedValue(ok);
+        const { svc } = make();
+        const r: any = await svc.answerCheck({ ...who, account: true }, lessonRow.id, 'cp1', { ...input, style: 'didi' });
+        expect(r.data).toMatchObject({ outcome: 'covered', scored: false });
+        const sent: any = gen.mock.calls[0][0];
+        expect(sent.system).not.toMatch(/praise one specific/i);
+        expect(sent.system).toMatch(/do not praise/i);
+        expect(sent.system).toMatch(/no teasing/i);
+        expect(sent.user).not.toMatch(/points they made/i);
+
+        for (const pack of [starterPrompts, activePrompts]) {
+            const base = { style: 'teacher' as const, outcome: 'covered' as const, language: 'English', script: 'latin' as const, lessonTitle: 'Q', question: 'q', ideal: 'i', hint: 'h', answer: 'a', covered: [], missed: [], misconception: false, tease: false, attempt: 1 };
+            expect(pack.check.reply({ ...base, scored: false }).system).not.toMatch(/praise one specific/i);
+            expect(pack.check.reply({ ...base, scored: true }).system).toMatch(/praise one specific/i);
+        }
+        const c = { hint: 'Think of the counter.', ideal: 'Work waits.' };
+        expect(fixedReply('covered', c, false).show).toBe('Thanks. In short: Work waits. Let us carry on.');
+        expect(fixedReply('covered', c, true).show).toMatch(/well explained/i);
+    });
+});
+
+describe('weekly ring: distinct activities', () => {
+    it('the same check, lesson or practice item twice on one day counts once', () => {
+        expect(
+            countActivities([
+                { d: '2026-12-30', k: 'check:l1:cp1' },
+                { d: '2026-12-30', k: 'check:l1:cp1' }, // the retry
+                { d: '2026-12-30', k: 'practice:w1:lab:lab' },
+                { d: '2026-12-30', k: 'practice:w1:lab:lab' }, // submitted again
+                { d: '2026-12-29', k: 'check:l1:cp1' },
+                { d: '2026-12-29', k: 'lesson:l2' },
+            ]),
+        ).toEqual({ '2026-12-30': 2, '2026-12-29': 2 });
+        expect(countActivities([])).toEqual({});
+    });
+    it('a check answered with a retry does not unlock a repair on its own', async () => {
+        const query = jest.fn(async (sql: string) => {
+            if (/SELECT d::text AS d, k FROM/.test(sql)) {
+                expect(sql).toMatch(/item LIKE 'lesson:%'/); // a passed practice item's progress row is not a second activity
+                expect(sql).toMatch(/outcome NOT IN \('skipped', 'pending'\)/);
+                return [
+                    { d: '2026-12-30', k: 'check:l1:cp1' },
+                    { d: '2026-12-30', k: 'check:l1:cp1' },
+                ];
+            }
+            return [];
+        });
+        const svc = new CourseProgressService({ query } as any, {} as any, {} as any);
+        const v = await svc.week('22222222-2222-4222-8222-222222222222', Date.parse('2026-12-30T06:00:00Z'));
+        expect(v.todayActivities).toBe(1);
+        expect(v.days[0]).toMatchObject({ state: 'missed', repairable: false });
+    });
+});
+
+describe('weekly ring', () => {
+    const view = (activity: Record<string, number>, repairs: string[] = [], lastBefore: string | null = null, today = '2026-12-30') => weekView({ today, activity, repairs, goalDays: 5, lastBefore });
+    it('IST days and Monday weeks', () => {
+        expect(istDay(Date.parse('2026-12-27T18:29:00Z'))).toBe('2026-12-27');
+        expect(istDay(Date.parse('2026-12-27T18:30:00Z'))).toBe('2026-12-28');
+        expect(weekStartOf('2026-12-28')).toBe('2026-12-28'); // Monday
+        expect(weekStartOf('2027-01-03')).toBe('2026-12-28'); // Sunday
+        expect(weekStartOf('2026-12-30')).toBe('2026-12-28');
+    });
+    it('done, missed, today and future days; repaired days count', () => {
+        const v = view({ '2026-12-28': 1 }, ['2026-12-29']);
+        expect(v.days.map((d) => d.state)).toEqual(['done', 'repaired', 'today', 'future', 'future', 'future', 'future']);
+        expect(v.doneDays).toBe(2);
+        expect(v.repairsLeft).toBe(1);
+        expect(view({ '2026-12-30': 1 }).days[2].state).toBe('done');
+    });
+    it('a missed day is repairable only after two activities today, two repairs a week', () => {
+        expect(repairRefusal(view({ '2026-12-30': 1 }), '2026-12-28')).toBe('not_yet');
+        const ok = view({ '2026-12-30': 2 });
+        expect(ok.days[0].repairable).toBe(true);
+        expect(repairRefusal(ok, '2026-12-28')).toBeNull();
+        expect(repairRefusal(ok, '2026-12-30')).toBe('date'); // today
+        expect(repairRefusal(ok, '2026-12-31')).toBe('date'); // future
+        expect(repairRefusal(ok, '2026-12-21')).toBe('date'); // last week
+        expect(repairRefusal(view({ '2026-12-30': 2, '2026-12-28': 1 }), '2026-12-28')).toBe('date'); // not missed
+        const used = view({ '2026-12-30': 3 }, ['2026-12-28', '2026-12-29'], null, '2027-01-01');
+        expect(repairRefusal(used, '2026-12-31')).toBe('no_repairs');
+        expect(used.days.some((d) => d.repairable)).toBe(false);
+    });
+    it('welcome back after two or more days away; goal days from the goal', () => {
+        expect(view({}, [], '2026-12-28').welcomeBack).toBe(true);
+        expect(view({}, [], '2026-12-29').welcomeBack).toBe(false);
+        expect(view({}).welcomeBack).toBe(false);
+        expect([goalDaysOf('20'), goalDaysOf(15), goalDaysOf('10'), goalDaysOf(null)]).toEqual([5, 5, 4, 5]);
+    });
+});
+
+describe('explain-back DTOs', () => {
+    const errors = (cls: any, body: unknown) => validateSync(plainToInstance(cls, body) as object, { whitelist: true, forbidNonWhitelisted: true });
+    it('accepts good input', () => {
+        expect(errors(ExplainCheckParams, { lessonId: '11111111-1111-4111-8111-111111111111', checkId: 'cp2' })).toHaveLength(0);
+        expect(errors(ExplainAnswerDto, { text: 'because', lang: 'auto', style: 'didi', script: 'latin' })).toHaveLength(0);
+        expect(errors(ExplainAnswerDto, { skip: 'true' })).toHaveLength(0);
+        expect(errors(ExplainAnswerDto, { skip: true, lang: 'hi-IN' })).toHaveLength(0);
+        expect(errors(WeekRepairDto, { date: '2026-12-28' })).toHaveLength(0);
+    });
+    it('refuses odd ids, long text, unknown styles and languages, and extra fields', () => {
+        expect(errors(ExplainCheckParams, { lessonId: 'x', checkId: 'cp1' }).length).toBeGreaterThan(0);
+        expect(errors(ExplainCheckParams, { lessonId: '11111111-1111-4111-8111-111111111111', checkId: 'cp5' }).length).toBeGreaterThan(0);
+        expect(errors(ExplainAnswerDto, { text: 'x'.repeat(1201) }).length).toBeGreaterThan(0);
+        expect(errors(ExplainAnswerDto, { style: 'parent' }).length).toBeGreaterThan(0);
+        expect(errors(ExplainAnswerDto, { lang: 'xx-IN' }).length).toBeGreaterThan(0);
+        expect(errors(ExplainAnswerDto, { attempt: 2 }).length).toBeGreaterThan(0);
+        expect(errors(WeekRepairDto, { date: 'monday' }).length).toBeGreaterThan(0);
     });
 });

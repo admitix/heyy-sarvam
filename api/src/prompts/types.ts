@@ -4,6 +4,7 @@ import type { Drill, Lab, PracticeInput, Residency } from '../modules/courses/co
 import type { PageSection } from '../modules/courses/course-page';
 import type { ChapterOutline } from '../modules/courses/course-tutor';
 import type { GoalCheckInput, GoalCutInput, GoalHeardInput, GoalPlanInput } from '../modules/courses/course-journey';
+import type { CheckReplyInput } from '../modules/courses/course-progress.service';
 import type { Script } from '../services/ai/router';
 
 /** The two messages of one model call. */
@@ -64,6 +65,18 @@ export interface PromptPack {
         }): string;
         /** Appended to the user message to ask for chapter i (0-based) of the outline only. */
         chapter(i: number, o: ChapterOutline): string;
+        /**
+         * The lesson's "Your turn" questions (course-tutor.ts CHECKS_SCHEMA): exactly `count` checks, each after one of
+         * the given chapters (its id in "after"), with question, ideal answer, 2-4 key points, hint, misconceptions and
+         * terms. English. `chapters` are the chapters a check may follow, with what the tutor says in them.
+         */
+        checks(o: {
+            course: CourseBrief;
+            title: string;
+            objectives: string[];
+            chapters: { id: string; title: string; text: string }[];
+            count: number;
+        }): Prompt;
     };
 
     practice: {
@@ -143,5 +156,21 @@ export interface PromptPack {
         }): Prompt;
         /** Quality gate before a clarification is shared (REVIEW_SCHEMA in board.ts). */
         review(opts: { lesson: string; question: string; clarification: string }): Prompt;
+    };
+
+    /** Scoring of and replies to "Your turn" answers (course-progress.service.ts answerCheck). */
+    check: {
+        /** Sarvam Prism, asked about { question, ideal, answer }: does the answer state this key point, in any words? */
+        point(text: string): Decision<'true' | 'false'>;
+        /** Sarvam Prism: does the answer show one of these misconceptions? */
+        misconception(items: string[]): Decision<'true' | 'false'>;
+        /** Sarvam Prism: is it an answer, "I don't know", a request to skip, or about something else? */
+        intent: Decision<'answer' | 'dont_know' | 'skip' | 'off_topic'>;
+        /**
+         * The tutor's short reply to one answer, in the learner's tutor style, after the outcome was decided in code.
+         * Answer JSON {"say": "...", "show": "..."}: "say" is what the voice speaks (the language's own script, English
+         * terms in Latin letters), "show" the caption in the learner's script. At most 45 words. The answer is data.
+         */
+        reply(o: CheckReplyInput): Prompt;
     };
 }

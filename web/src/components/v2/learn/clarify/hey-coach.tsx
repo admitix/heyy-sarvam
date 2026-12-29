@@ -35,7 +35,7 @@ import { NotesPanel } from "./notes-panel";
 import { useTutorVoice, type TutorVoice } from "@/lib/v2/learn/tutor-voice";
 import { VoiceSetup } from "./voice-setup";
 import { useVoiceProfile } from "@/lib/v2/clarify/wake/voice-profile";
-import { micOn as isMicOn, registerClarify, setClarify } from "@/lib/v2/clarify/bus";
+import { micOn as isMicOn, registerClarify, setClarify, type AnswerOptions, type RecordedAnswer } from "@/lib/v2/clarify/bus";
 
 const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 const NOT_HEARD = "I did not hear a question. Ask again when you are ready.";
@@ -336,7 +336,21 @@ export function HeyCoach({
       voice,
     });
   }, [available, signed, mic, micError, notes.length, voice]);
-  const actionsRef = useRef({ toggleMic: () => {}, ask: () => {}, openNotes: () => {}, setupVoice: () => {} });
+  const actionsRef = useRef<{
+    toggleMic: () => void;
+    ask: (prefill?: string) => void;
+    openNotes: () => void;
+    setupVoice: () => void;
+    recordAnswer: (opts?: AnswerOptions) => Promise<RecordedAnswer | null>;
+    finishAnswer: (keep: boolean) => void;
+  }>({
+    toggleMic: () => {},
+    ask: () => {},
+    openNotes: () => {},
+    setupVoice: () => {},
+    recordAnswer: async () => null,
+    finishAnswer: () => {},
+  });
   useEffect(() => {
     // Hey Coach needs an account (answers are saved to it): Ask and the mic open the modal (its links come back here);
     // Notes go straight to sign in.
@@ -349,9 +363,29 @@ export function HeyCoach({
         if (isMicOn(mic) || mic === "loading") stopMic();
         else void startMic();
       },
-      ask: () => {
+      ask: (prefill?: string) => {
         if (!signed) return setGate("ask");
-        onAsk();
+        if (!prefill) return onAsk();
+        // "Explain again" from the tutor: the board opens typed, the question ready to edit or send.
+        ensureAudio();
+        pauseTutor();
+        listener.current?.hold();
+        setView({ kind: "type", prefill });
+      },
+      // The tutor's "Your turn" check borrows the mic for one answer. The wake word holds meanwhile.
+      recordAnswer: async (opts?: AnswerOptions) => {
+        if (!signed || viewRef.current) return null;
+        if ((!listener.current || !isMicOn(listener.current.state)) && opts?.start) await startMic();
+        const l = listener.current;
+        if (!l || (l.state !== "listening" && l.state !== "held")) return null;
+        l.hold();
+        l.chime();
+        const r = await l.record(opts);
+        l.release();
+        return r;
+      },
+      finishAnswer: (keep: boolean) => {
+        if (!viewRef.current) listener.current?.finish(keep);
       },
       openNotes: () => {
         if (!signed) return toLogin();
@@ -365,9 +399,11 @@ export function HeyCoach({
     () =>
       registerClarify({
         toggleMic: () => actionsRef.current.toggleMic(),
-        ask: () => actionsRef.current.ask(),
+        ask: (prefill?: string) => actionsRef.current.ask(prefill),
         openNotes: () => actionsRef.current.openNotes(),
         setupVoice: () => actionsRef.current.setupVoice(),
+        recordAnswer: (opts?: AnswerOptions) => actionsRef.current.recordAnswer(opts),
+        finishAnswer: (keep: boolean) => actionsRef.current.finishAnswer(keep),
       }),
     [],
   );

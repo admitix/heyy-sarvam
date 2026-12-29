@@ -16,7 +16,7 @@ export type BoardView =
   | { kind: "thinking"; transcript: string | null; stage: Stage | null; spoken: boolean }
   | { kind: "declined"; transcript: string | null; message: string }
   | { kind: "teach"; clarification: Clarification; noteId: string | null; reused: boolean; helpful: boolean | null }
-  | { kind: "type" }
+  | { kind: "type"; prefill?: string }
   | { kind: "error"; message: string };
 
 const STAGES: { stage: Stage; label: string }[] = [
@@ -131,7 +131,7 @@ export function Blackboard({
               </Actions>
             </Centered>
           )}
-          {view.kind === "type" && <TypeQuestion onSubmit={onSubmitText} />}
+          {view.kind === "type" && <TypeQuestion onSubmit={onSubmitText} prefill={view.prefill} />}
           {view.kind === "teach" && (
             <Teach
               key={view.clarification.id}
@@ -244,10 +244,16 @@ function Thinking({ transcript, stage, spoken }: { transcript: string | null; st
   );
 }
 
-function TypeQuestion({ onSubmit }: { onSubmit: (t: string) => void }) {
-  const [text, setText] = useState("");
+function TypeQuestion({ onSubmit, prefill }: { onSubmit: (t: string) => void; prefill?: string }) {
+  const [text, setText] = useState(prefill ?? "");
   const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    // A prefilled question: the cursor at its end, ready to edit or send.
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
   return (
     <Centered>
       <Write on as="p" className="text-center text-[34px] sm:text-[40px]">
@@ -275,7 +281,8 @@ function TypeQuestion({ onSubmit }: { onSubmit: (t: string) => void }) {
           placeholder="For example: why is an interview not enough on its own?"
           className={`${hand.className} w-full resize-none rounded-xl border border-[rgba(242,239,228,0.25)] bg-[rgba(0,0,0,0.18)] px-4 py-3 text-[26px] text-[#f2efe4] placeholder:text-[rgba(242,239,228,0.35)] focus:border-[#d6ff2e] focus:outline-none`}
         />
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-3">
+          {prefill && <p className="mr-auto text-[13px] text-[rgba(242,239,228,0.6)]">Prefilled. Edit it or press Enter.</p>}
           <button type="submit" disabled={!text.trim()} className="lv2-mono rounded-full bg-[#d6ff2e] px-5 py-2 text-[12.5px] font-semibold uppercase tracking-wide text-[#0a0a08] disabled:opacity-40">
             Ask
           </button>

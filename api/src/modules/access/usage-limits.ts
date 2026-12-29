@@ -9,7 +9,7 @@ import { DataSource } from 'typeorm';
  *
  * Each limit can be changed with USAGE_<KIND>_PER_HOUR, USAGE_<KIND>_PER_DAY and USAGE_<KIND>_SITE_PER_DAY.
  */
-export const LIMIT_KINDS = ['course_ask', 'course_new', 'coach_ask', 'translation', 'clip', 'grade', 'dictate', 'document', 'voice_call', 'goal'] as const;
+export const LIMIT_KINDS = ['course_ask', 'course_new', 'coach_ask', 'translation', 'clip', 'grade', 'dictate', 'document', 'voice_call', 'goal', 'check'] as const;
 export type LimitKind = (typeof LIMIT_KINDS)[number];
 export type Limit = { perHour?: number; perDay?: number; sitePerDay?: number };
 export type UsageCounts = { hour: number; day: number; siteDay: number };
@@ -35,6 +35,8 @@ export const DEFAULT_LIMITS: Record<LimitKind, Limit> = {
     voice_call: { perDay: 2, sitePerDay: 40 },
     /** Goal interview structuring and plan writing (one small call each). */
     goal: { perDay: 6 },
+    /** "Your turn" answers in a lesson (scoring, reply and its voice). */
+    check: { perDay: 40, sitePerDay: 3000 },
 };
 
 export const LIMIT_MESSAGES: Record<LimitKind, string> = {
@@ -48,6 +50,7 @@ export const LIMIT_MESSAGES: Record<LimitKind, string> = {
     document: 'Starting a course from a document is limited today. Try again tomorrow, or type the topic instead.',
     voice_call: 'You have had today\u2019s two Explain it back calls. Try again tomorrow.',
     goal: 'You have changed your goal a lot today. Your current plan still works; try again tomorrow.',
+    check: 'You have answered a lot of questions today. The lesson goes on; questions are back tomorrow.',
 };
 
 const num = (raw: string | undefined) => {

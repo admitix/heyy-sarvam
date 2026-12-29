@@ -17,6 +17,8 @@ export type ListenerState =
   | "recording"
   | "held"
   | "error";
+/** A recording sent by hand before speech was detected is kept from this length (shorter is silence). */
+const KEEP_MIN_MS = 600;
 export type RecordEnd = "done" | "silence" | "cancelled" | "max";
 
 const BASE = "/hey-coach";
@@ -52,7 +54,22 @@ function rmsDb(chunk: Float32Array) {
   return r < 1e-9 ? -120 : 20 * Math.log10(r);
 }
 
+/** Overrides for one recording (a "Your turn" answer listens longer than a question). */
+export type RecordOptions = {
+  /** Quiet after speech that ends the recording. Default END_SILENCE_MS. */
+  endSilenceMs?: number;
+  /** Give up when nobody speaks this long. Default NO_SPEECH_MS. */
+  noSpeechMs?: number;
+  /** Hard stop. Default MAX_QUESTION_MS. */
+  maxMs?: number;
+  /** Mic loudness 0..1 for this recording, instead of the listener's own `level` callback. */
+  onLevel?: (v: number) => void;
+  /** The learner started talking (fires once). */
+  onSpeech?: () => void;
+};
+
 type Recording = {
+  opts: RecordOptions;
   recorder: MediaRecorder;
   parts: Blob[];
   started: number;
@@ -277,7 +294,7 @@ export class HeyCoachListener {
    * Records one question: from now until the learner has spoken and then been quiet for END_SILENCE_MS.
    * Resolves with null when nobody spoke, or when cancelled.
    */
-  record(): Promise<{ blob: Blob | null; end: RecordEnd }> {
+  record(opts: RecordOptions = {}): Promise<{ blob: Blob | null; end: RecordEnd }> {
     if (!this.stream || this.rec)
       return Promise.resolve({ blob: null, end: "cancelled" });
     const mimeType = MIME_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
@@ -287,6 +304,7 @@ export class HeyCoachListener {
     );
     return new Promise((resolve) => {
       const rec: Recording = {
+        opts,
         recorder,
         parts: [],
         started: performance.now(),
@@ -306,7 +324,7 @@ export class HeyCoachListener {
               })
             : null;
         if (this.rec === rec) this.rec = null;
-        this.on.level?.(0);
+        (rec.opts.onLevel ?? this.on.level)?.(0);
         if (this.state === "recording") this.set("held");
         const ok = !!blob && blob.size > 2000;
         resolve({
@@ -319,11 +337,16 @@ export class HeyCoachListener {
     });
   }
 
-  /** Ends the current recording now: "send" keeps it, anything else throws it away. */
+  /**
+   * Ends the current recording now: "send" keeps it, anything else throws it away. A send before the detector heard
+   * speech (a quiet speaker) still keeps the recording when it is at least KEEP_MIN_MS long; a shorter one ends as
+   * silence (the caller nudges), never as a cancel.
+   */
   finish(keep: boolean) {
     const rec = this.rec;
     if (!rec || rec.recorder.state !== "recording") return;
-    rec.end = keep && rec.spoke ? "done" : "cancelled";
+    const long = performance.now() - rec.started >= KEEP_MIN_MS;
+    rec.end = !keep ? "cancelled" : rec.spoke || long ? "done" : "silence";
     rec.recorder.stop();
   }
 
@@ -350,11 +373,14 @@ export class HeyCoachListener {
   private trackSpeech(rec: Recording, db: number) {
     const speech = Math.max(this.floor + 12, -52);
     const quiet = Math.max(this.floor + 7, -58);
-    this.on.level?.(Math.max(0, Math.min(1, (db - this.floor) / 35)));
+    (rec.opts.onLevel ?? this.on.level)?.(Math.max(0, Math.min(1, (db - this.floor) / 35)));
     const age = performance.now() - rec.started;
     if (db > speech) {
       rec.loud++;
-      if (rec.loud >= 2) rec.spoke = true;
+      if (rec.loud >= 2 && !rec.spoke) {
+        rec.spoke = true;
+        rec.opts.onSpeech?.();
+      }
       rec.quietMs = 0;
     } else {
       rec.loud = 0;
@@ -365,8 +391,9 @@ export class HeyCoachListener {
       rec.end = end;
       rec.recorder.stop();
     };
-    if (rec.spoke && rec.quietMs >= END_SILENCE_MS) stop("done");
-    else if (!rec.spoke && age > NO_SPEECH_MS) stop("silence");
-    else if (age > MAX_QUESTION_MS) stop(rec.spoke ? "max" : "silence");
+    const o = rec.opts;
+    if (rec.spoke && rec.quietMs >= (o.endSilenceMs ?? END_SILENCE_MS)) stop("done");
+    else if (!rec.spoke && age > (o.noSpeechMs ?? NO_SPEECH_MS)) stop("silence");
+    else if (age > (o.maxMs ?? MAX_QUESTION_MS)) stop(rec.spoke ? "max" : "silence");
   }
 }

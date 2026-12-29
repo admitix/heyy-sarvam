@@ -106,6 +106,41 @@ export class LangQuery {
     script?: 'native' | 'latin';
 }
 
+/* ── "Your turn" answers and the weekly ring (course-progress.service.ts) ── */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const CHECK_LANGS = [...LANGS, 'auto'] as const;
+/** POST courses/lessons/:lessonId/checks/:checkId/answer */
+export class ExplainCheckParams {
+    @Matches(UUID_RE)
+    lessonId: string;
+    @Matches(/^cp[1-4]$/)
+    checkId: string;
+}
+/** One answer's fields (JSON, or multipart with the "audio" part). Multipart fields are strings. */
+export class ExplainAnswerDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(1200)
+    text?: string;
+    /** "true" records a skip (no AI). */
+    @IsOptional()
+    @IsIn(['true', 'false', true, false])
+    skip?: 'true' | 'false' | boolean;
+    @IsOptional()
+    @IsIn(CHECK_LANGS)
+    lang?: (typeof CHECK_LANGS)[number];
+    @IsOptional()
+    @IsIn(['native', 'latin'])
+    script?: 'native' | 'latin';
+    @IsOptional()
+    @IsIn(['teacher', 'didi', 'dost'])
+    style?: 'teacher' | 'didi' | 'dost';
+}
+/** POST courses/me/week/repair */
+export class WeekRepairDto {
+    @Matches(/^\d{4}-\d{2}-\d{2}$/)
+    date: string;
+}
 /** One quick-check question's voice clip: GET courses/:slug/goal/check/:id/audio. */
 export class GoalAudioParams {
     @Matches(SLUG)

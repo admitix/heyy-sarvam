@@ -6,7 +6,7 @@
  * with Hey Coach is on screen, `available` is false and nothing shows.
  */
 import { useSyncExternalStore } from "react";
-import type { ListenerState } from "./listener";
+import type { ListenerState, RecordEnd, RecordOptions } from "./listener";
 
 export type ClarifyBusState = {
   available: boolean;
@@ -20,7 +20,24 @@ export type ClarifyBusState = {
   voice: "tuned" | "untuned" | "n/a";
 };
 
-type Actions = { toggleMic: () => void; ask: () => void; openNotes: () => void; setupVoice: () => void };
+/** One "Your turn" answer from Hey Coach's mic: the recording (null when nobody spoke or it was cancelled) and why it ended. */
+export type RecordedAnswer = { blob: Blob | null; end: RecordEnd };
+export type AnswerOptions = RecordOptions & {
+  /** The mic is off: turn it on first (call from a tap; the browser may ask for permission). */
+  start?: boolean;
+};
+
+type Actions = {
+  toggleMic: () => void;
+  /** Opens Hey Coach; `prefill` opens it typed, with this question in the box (not sent). */
+  ask: (prefill?: string) => void;
+  openNotes: () => void;
+  setupVoice: () => void;
+  /** Records one answer for the tutor's "Your turn" check, holding the wake word meanwhile. Null when the mic is off. */
+  recordAnswer: (opts?: AnswerOptions) => Promise<RecordedAnswer | null>;
+  /** Ends that recording now: `keep` sends what was said, else it is thrown away. */
+  finishAnswer: (keep: boolean) => void;
+};
 
 const INITIAL: ClarifyBusState = { available: false, signedIn: false, mic: "off", wakeReady: false, micError: null, notes: 0, voice: "n/a" };
 let state = INITIAL;
@@ -44,9 +61,11 @@ export function registerClarify(a: Actions) {
 
 export const clarify = {
   toggleMic: () => actions?.toggleMic(),
-  ask: () => actions?.ask(),
+  ask: (prefill?: string) => actions?.ask(prefill),
   openNotes: () => actions?.openNotes(),
   setupVoice: () => actions?.setupVoice(),
+  recordAnswer: (opts?: AnswerOptions): Promise<RecordedAnswer | null> => actions?.recordAnswer(opts) ?? Promise.resolve(null),
+  finishAnswer: (keep: boolean) => actions?.finishAnswer(keep),
 };
 
 const subscribe = (l: () => void) => {

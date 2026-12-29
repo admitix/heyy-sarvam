@@ -27,7 +27,21 @@ import { ACCESS_POLICY, type AccessPolicy } from '../access/access-policy';
 import { CourseNarrationService, isVoice } from './course-narration.service';
 import { CourseProgressService } from './course-progress.service';
 import { CoursesService, documentPages } from './courses.service';
-import { AnswerDto, CatalogueQueryDto, CourseRequestDto, CourseSlugParam, DictateDto, DrillParams, LangQuery, LessonParams, TaskParams, WeekParams } from './dto/courses.dto';
+import {
+    AnswerDto,
+    CatalogueQueryDto,
+    ExplainAnswerDto,
+    ExplainCheckParams,
+    CourseRequestDto,
+    CourseSlugParam,
+    DictateDto,
+    DrillParams,
+    LangQuery,
+    LessonParams,
+    TaskParams,
+    WeekParams,
+    WeekRepairDto,
+} from './dto/courses.dto';
 import { BudgetError } from '../../services/sarvam/budget';
 import { LimitError } from '../access/usage-limits';
 import { LANGUAGES } from '../../services/sarvam/sarvam';
@@ -46,6 +60,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Recordings the browser makes (MediaRecorder) and common audio files. */
 const AUDIO_TYPES = /^(audio\/(webm|ogg|mp4|mpeg|wav|x-wav|aac|x-m4a)|video\/webm)(;.*)?$/;
 const DICTATE_MAX_BYTES = 2 * 1024 * 1024;
+/** Multer's own cap for a "Your turn" recording; the service answers 413 too_long above 1 MB with its code. */
+const CHECK_UPLOAD_BYTES = 2 * 1024 * 1024;
+/** A refusal with a code the site goes by: { statusCode, code, message }. */
+const refusal = (r: { status: number; code: string; message: string }) => new HttpException({ statusCode: r.status, code: r.code, message: r.message }, r.status);
 const DOCUMENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'];
 const DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
 const DOCUMENT_MAX_PAGES = 3;
@@ -70,6 +88,59 @@ export class CoursesController {
         if (!r) throw new NotFoundException('No such lesson.');
         if ('error' in r) throw new HttpException(this.access.lockMessage(r.error), this.access.lockStatus(r.error));
         return { message: 'Lesson done.', statusCode: HttpStatus.OK, data: r };
+    }
+
+    /**
+     * "Your turn": one answer to a lesson's check (typed, spoken as the multipart "audio" part, or skip=true). The
+     * outcome, the reply and its voice; see CourseProgressService.answerCheck for the turn and the error codes.
+     */
+    @Post('lessons/:lessonId/checks/:checkId/answer')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 10 } })
+    @UseInterceptors(
+        FileInterceptor('audio', {
+            limits: { fileSize: CHECK_UPLOAD_BYTES, files: 1, fields: 6 },
+            fileFilter: (_req, file, cb) =>
+                AUDIO_TYPES.test(file.mimetype ?? '')
+                    ? cb(null, true)
+                    : cb(new HttpException({ statusCode: 400, code: 'bad_audio', message: 'Only audio recordings are accepted.' }, 400), false),
+        }),
+    )
+    async answerCheck(@Req() req: Authed, @Param() p: ExplainCheckParams, @Body() dto: ExplainAnswerDto, @UploadedFile() file: Express.Multer.File | undefined) {
+        const r = await this.progress.answerCheck(req.coachUser, p.lessonId, p.checkId, {
+            text: dto.text,
+            skip: dto.skip === true || dto.skip === 'true',
+            lang: dto.lang ?? 'auto',
+            script: dto.script,
+            style: dto.style ?? 'teacher',
+            audio: file?.size ? { buffer: file.buffer, mimetype: (file.mimetype ?? '').split(';')[0] } : undefined,
+        });
+        if ('code' in r) throw refusal(r);
+        return { message: 'Answer.', statusCode: HttpStatus.OK, data: r.data };
+    }
+
+    /** The weekly ring for the viewer (an empty week without one). Declared before ':slug' so the static path wins. */
+    @Get('me/week')
+    @UseGuards(OptionalLearnerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 60 } })
+    async week(@Req() req: MaybeAuthed, @Res({ passthrough: true }) res: Response) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        return { message: 'Week.', statusCode: HttpStatus.OK, data: await this.progress.week(req.coachUser?.id ?? null) };
+    }
+
+    /** Repairs a missed day of this week, once today has two activities (two repairs a week). */
+    @Post('me/week/repair')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(LearnerGuard, LearnerThrottlerGuard)
+    @SkipThrottle({ default: false })
+    @Throttle({ default: { ttl: 60_000, limit: 10 } })
+    async repairDay(@Req() req: Authed, @Body() dto: WeekRepairDto) {
+        const r = await this.progress.repairDay(req.coachUser.id, dto.date);
+        if ('code' in r) throw refusal(r);
+        return { message: 'Week.', statusCode: HttpStatus.OK, data: r.week };
     }
 
     @Get(':slug/progress')

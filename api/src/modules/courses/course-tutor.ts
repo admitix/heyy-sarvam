@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { CHAT_MODEL, effortOf, llmGenerate } from '../../services/sarvam/sarvam';
+import { CHAT_MODEL, effortOf, llmGenerate, llmJson } from '../../services/sarvam/sarvam';
 import { callUsd, type CallCost } from '../coach_clarify/pricing';
 import { prompts } from '../../prompts';
 import type { CourseBrief, LessonSection } from './course-ai';
@@ -48,6 +48,28 @@ export type TutorPlan = {
     reviewed: true;
     voice: string;
     chapters: TutorChapter[];
+    /** "Your turn" questions the tutor asks after some chapters (writeExplainChecks). Absent on older plans. */
+    explainChecks?: ExplainCheck[];
+};
+
+/** One key point of an explain-back answer. `must` points decide whether the answer covered the idea. */
+export type ExplainPoint = { id: string; text: string; must: boolean };
+/**
+ * A "Your turn" question: asked when chapter `after` ends; the learner explains the idea back (or applies it) by voice
+ * or typing, and the answer is scored per key point (course-progress.service.ts answerCheck). English, like the plan's
+ * spoken lines; `question` is voiced like narration (planLines kind 'check').
+ */
+export type ExplainCheck = {
+    id: string;
+    after: string;
+    kind: 'explain' | 'apply';
+    question: string;
+    ideal: string;
+    points: ExplainPoint[];
+    hint: string;
+    misconceptions: string[];
+    /** English technical terms to keep: speech recognition keyterms. */
+    terms: string[];
 };
 
 /** The lesson key the site uses for this lesson (tutor positions, Hey Coach). Two segments, as Hey Coach expects. */
@@ -480,18 +502,219 @@ export async function writeTutorPlan(
         voice: 'sarvam',
         chapters,
     };
+    // The "Your turn" questions: one small call; a lesson without them still plays, so a failure only loses them.
+    try {
+        const c = await writeExplainChecks({ course: o.course, title: o.title, objectives: o.objectives, plan, page }, signal);
+        calls.push(...c.calls);
+        if (c.checks.length) plan.explainChecks = c.checks;
+    } catch {
+        /* no checks for this lesson */
+    }
     const usd = calls.reduce((s, c) => s + (callUsd(c) ?? 0), 0);
     return { plan, usd, calls, problems, firstProblems, repaired };
 }
 
-/** Every spoken line of a plan, with its kind: the narration recorder records exactly these. */
-export function planLines(plan: Pick<TutorPlan, 'chapters'>): { text: string; kind: 'say' | 'note' | 'board' }[] {
-    const out: { text: string; kind: 'say' | 'note' | 'board' }[] = [];
+export type LineKind = 'say' | 'note' | 'board' | 'check';
+
+/**
+ * Every spoken line of a plan, with its kind: the narration recorder records exactly these. A check's question is a
+ * line (kind 'check'); its hint and model answer are not (replies are spoken per learner instead).
+ */
+export function planLines(plan: Pick<TutorPlan, 'chapters' | 'explainChecks'>): { text: string; kind: LineKind }[] {
+    const out: { text: string; kind: LineKind }[] = [];
     for (const ch of plan.chapters)
         for (const s of ch.steps) {
             out.push({ text: s.say, kind: 'say' });
             if (s.noteSay && s.note) out.push({ text: s.noteSay, kind: 'note' });
             if (s.boardSay && s.visual !== 'keep') out.push({ text: s.boardSay, kind: 'board' });
         }
+    for (const c of plan.explainChecks ?? []) if (typeof c?.question === 'string' && c.question.trim()) out.push({ text: c.question, kind: 'check' });
     return out;
+}
+
+/* ── Explain-back checks ("Your turn") ──────────────────────────────── */
+
+const WPM = 150;
+const CHECK_MAX = 3;
+const QUESTION_WORDS = 30;
+const IDEAL_WORDS = 90;
+const POINT_CHARS = 160;
+/** Section kinds a check may follow: the ideas of the lesson, not its objectives, summary, exercise or quiz. */
+const CHECK_SECTIONS = new Set(['mental', 'concepts', 'worked', 'field', 'myths']);
+/**
+ * Chapter titles that are not about one idea (GENERIC in coach_clarify/explain-back.ts, less "Myths": a myths chapter
+ * is where a misconception check fits best).
+ */
+const GENERIC_CHAPTER = /^(what you('ll| will)|the short version|recap|summary|intro(duction)?|wrap|key takeaways|quiz|practice|next)/i;
+const STOP = new Set(
+    'the and for are but not you your with this that from have has was were will what when where which who why how its it is in on of to a an as at be by or so if do does did can than then them they their there these those about into also just more most some such only very our out over under any each one two'.split(
+        ' ',
+    ),
+);
+const contentWords = (s: string) => new Set((s.toLowerCase().match(/[a-z][a-z']{2,}/g) ?? []).filter((w) => !STOP.has(w)));
+const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
+/** The first `n` sentences of a text. */
+const sentences = (s: string, n: number) => (s.match(/[^.!?]+[.!?]*/g) ?? [s]).slice(0, n).join('').trim();
+
+/** Minutes of narration in a plan, at a teacher's 150 words a minute. */
+export function narrationMinutes(plan: Pick<TutorPlan, 'chapters'>): number {
+    const words = planLines({ chapters: plan.chapters }).reduce((n, l) => n + wordCount(l.text), 0);
+    return words / WPM;
+}
+
+/** How many checks a lesson gets: one per six minutes of narration, at least one, at most three. */
+export const checkCount = (minutes: number) => Math.max(1, Math.min(CHECK_MAX, Math.round(minutes / 6)));
+
+/**
+ * The chapters a check may follow: never the first or the last chapter, never a generic one (objectives, summary,
+ * recap, quiz...), and, when the page is known, only after a section that teaches an idea.
+ */
+export function checkSlots(plan: Pick<TutorPlan, 'chapters'>, page?: PageSection[]): string[] {
+    const kinds = new Map((page ?? []).map((s) => [s.id, s.kind]));
+    return plan.chapters
+        .filter((ch, i) => i > 0 && i < plan.chapters.length - 1)
+        .filter((ch) => !GENERIC_CHAPTER.test(String(ch.title ?? '').trim()))
+        .filter((ch) => !kinds.size || CHECK_SECTIONS.has(kinds.get(ch.section) ?? ''))
+        .map((ch) => ch.id);
+}
+
+/** True when `hint` gives a key point away: half or more of its content words are in one point. */
+export function hintGivesAway(hint: string, points: { text: string }[]): boolean {
+    const h = contentWords(hint);
+    if (!h.size) return false;
+    return points.some((p) => {
+        const pw = contentWords(p.text);
+        let shared = 0;
+        for (const w of h) if (pw.has(w)) shared++;
+        return shared / h.size >= 0.5;
+    });
+}
+
+const strings = (v: unknown, max: number, len: number) =>
+    (Array.isArray(v) ? v : [])
+        .filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+        .map((x) => x.replace(/\s+/g, ' ').trim())
+        .filter((x) => x.length <= len)
+        .slice(0, max);
+
+/**
+ * The model's checks held to the rules: each follows an allowed chapter, at most `count`, in chapter order, never two
+ * after adjacent chapters; the question is speakable and at most 30 words; 2 to 4 key points with at least one
+ * "must"; a hint that points without giving a point away (otherwise a plain hint replaces it). Ids are cp1, cp2, ...
+ * in order. What cannot be fixed is dropped and reported.
+ */
+export function tidyChecks(raw: any, plan: Pick<TutorPlan, 'chapters'>, page?: PageSection[], count = CHECK_MAX): { checks: ExplainCheck[]; problems: string[] } {
+    const problems: string[] = [];
+    const slots = new Set(checkSlots(plan, page));
+    const order = plan.chapters.map((c) => c.id);
+    const items: any[] = Array.isArray(raw) ? raw : Array.isArray(raw?.checks) ? raw.checks : [];
+    const kept: (ExplainCheck & { at: number })[] = [];
+    items.forEach((c, i) => {
+        const w = `check ${i + 1}`;
+        const after = String(c?.after ?? '').replace(/^#/, '').trim();
+        if (!slots.has(after)) return problems.push(`${w}: "${after}" is not a chapter a check may follow`);
+        const question = speakable(String(c?.question ?? ''));
+        if (!question) return problems.push(`${w}: no question`);
+        if (wordCount(question) > QUESTION_WORDS) return problems.push(`${w}: question has ${wordCount(question)} words, max ${QUESTION_WORDS}`);
+        const ideal = speakable(sentences(String(c?.ideal ?? ''), 3));
+        if (!ideal) return problems.push(`${w}: no model answer`);
+        const pts = (Array.isArray(c?.points) ? c.points : [])
+            .map((p: any) => ({ text: String(typeof p === 'string' ? p : (p?.text ?? '')).replace(/\s+/g, ' ').trim(), must: Boolean(p?.must) }))
+            .filter((p: { text: string }) => p.text && p.text.length <= POINT_CHARS)
+            .slice(0, 4);
+        if (pts.length < 2) return problems.push(`${w}: needs 2 to 4 key points`);
+        if (!pts.some((p: { must: boolean }) => p.must)) pts[0].must = true;
+        const points: ExplainPoint[] = pts.map((p: { text: string; must: boolean }, k: number) => ({ id: `p${k + 1}`, text: p.text, must: p.must }));
+        const title = plan.chapters.find((ch) => ch.id === after)?.title ?? 'this part';
+        let hint = speakable(sentences(String(c?.hint ?? ''), 1));
+        if (!hint || hintGivesAway(hint, points)) {
+            problems.push(`${w}: the hint ${hint ? 'gives a key point away' : 'is missing'}`);
+            hint = speakable(`Think back to what we just said about ${title}.`);
+        }
+        kept.push({
+            id: '',
+            after,
+            kind: c?.kind === 'apply' ? 'apply' : 'explain',
+            question,
+            ideal: wordCount(ideal) > IDEAL_WORDS ? ideal.split(/\s+/).slice(0, IDEAL_WORDS).join(' ') : ideal,
+            points,
+            hint,
+            misconceptions: strings(c?.misconceptions, 3, 200),
+            terms: [...new Set(strings(c?.terms, 20, 64))],
+            at: order.indexOf(after),
+        });
+    });
+    kept.sort((a, b) => a.at - b.at);
+    const out: ExplainCheck[] = [];
+    let last = -10;
+    for (const { at, ...c } of kept) {
+        if (out.length >= count) break;
+        if (at - last < 2) {
+            problems.push(`check after "${c.after}": ${at === last ? 'a second check on one chapter' : 'right after another check'}`);
+            continue;
+        }
+        last = at;
+        out.push({ ...c, id: `cp${out.length + 1}` });
+    }
+    return { checks: out, problems };
+}
+
+const CHECKS_SCHEMA = {
+    type: 'object',
+    properties: {
+        checks: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    after: { type: 'string' },
+                    kind: { type: 'string', enum: ['explain', 'apply'] },
+                    question: { type: 'string' },
+                    ideal: { type: 'string' },
+                    points: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, must: { type: 'boolean' } } } },
+                    hint: { type: 'string' },
+                    misconceptions: { type: 'array', items: { type: 'string' } },
+                    terms: { type: 'array', items: { type: 'string' } },
+                },
+            },
+        },
+    },
+};
+
+export type ChecksResult = { checks: ExplainCheck[]; calls: CallCost[]; usd: number; problems: string[]; wanted: number };
+
+/**
+ * The "Your turn" questions of one lesson, from its finished plan: one JSON call (feature 'courses', tier 'fast', low
+ * effort) with prompts.tutor.checks, then tidyChecks. Used by writeTutorPlan for new lessons and by the private backfill
+ * (core/ops/add-checks.ts) for lessons written before checks existed.
+ */
+export async function writeExplainChecks(
+    o: { course: CourseBrief; title: string; objectives: string[]; plan: Pick<TutorPlan, 'chapters'>; page?: PageSection[] },
+    signal?: AbortSignal,
+): Promise<ChecksResult> {
+    const slots = checkSlots(o.plan, o.page);
+    const wanted = Math.min(checkCount(narrationMinutes(o.plan)), Math.ceil(slots.length / 2));
+    if (!slots.length || wanted < 1) return { checks: [], calls: [], usd: 0, problems: ['no chapter may take a check'], wanted: 0 };
+    const chapters = o.plan.chapters
+        .filter((ch) => slots.includes(ch.id))
+        .map((ch) => ({ id: ch.id, title: ch.title, text: ch.steps.map((s) => s.say).join(' ') }));
+    const p = prompts.tutor.checks({ course: o.course, title: o.title, objectives: o.objectives, chapters, count: wanted });
+    const model = TUTOR_MODEL();
+    const r = await llmJson<any>({
+        feature: 'courses',
+        tier: 'fast',
+        model,
+        system: p.system,
+        user: p.user,
+        schema: CHECKS_SCHEMA,
+        schemaName: 'explain_checks',
+        effort: 'low',
+        maxTokens: 8000,
+        attemptMs: 120_000,
+        attempts: 2,
+        signal,
+    });
+    const calls: CallCost[] = [{ role: 'checks', model: r.model, input: r.usage.input, output: r.usage.output, cached: r.usage.cached }];
+    const { checks, problems } = tidyChecks(r.data, o.plan, o.page, wanted);
+    return { checks, calls, usd: calls.reduce((s, c) => s + (callUsd(c) ?? 0), 0), problems, wanted };
 }

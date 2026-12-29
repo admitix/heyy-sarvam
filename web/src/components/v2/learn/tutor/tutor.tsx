@@ -1,14 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { AnimatePresence, m } from "motion/react";
-import { Check, ListOrdered, MessageCircleQuestion, Mic, MicOff, Pause, Play, RotateCcw, SkipForward, Volume2, X } from "lucide-react";
-import { clarify, micOn, useClarify } from "@/lib/v2/clarify/bus";
+import { AnimatePresence, m, useAnimate, useAnimationFrame, useMotionValue, useReducedMotion, useSpring, useTransform } from "motion/react";
+import { ArrowUp, Check, Keyboard, ListOrdered, MessageCircleQuestion, Mic, MicOff, Pause, Play, RotateCcw, SkipForward, Square, Volume2, X } from "lucide-react";
+import { clarify, micOn, useClarify, type RecordedAnswer } from "@/lib/v2/clarify/bus";
+import { PUBLIC_API } from "@/lib/api-base";
 import { MicPrompt } from "../clarify/mic-prompt";
 import {
   wordIndexOf,
+  type ExplainCheck,
   type MarkKind,
   type StepAudio,
   type Target,
@@ -17,10 +19,23 @@ import {
   type Visual,
 } from "@/lib/v2/learn/tutor-plan";
 import { readTutorPosition, saveTutorPosition, useTutorPositions } from "@/lib/v2/learn/progress";
-import { clearCoachAuth, useCoachUser } from "@/lib/session";
+import { clearCoachAuth, coachFetch, useCoachUser } from "@/lib/session";
 import { AccountGate, type AccountGateReason } from "@/components/v2/account";
 import { cn } from "@/lib/utils";
-import { TUTOR_VOICES, useTutorVoice, type TutorVoice } from "@/lib/v2/learn/tutor-voice";
+import {
+  CHECKS_KEY,
+  TUTOR_STYLE_KEY,
+  TUTOR_VOICES,
+  readCheckFrequency,
+  readTutorStyle,
+  saveTutorPref,
+  useCheckFrequency,
+  useTutorStyle,
+  useTutorVoice,
+  type CheckFrequency,
+  type TutorStyle,
+  type TutorVoice,
+} from "@/lib/v2/learn/tutor-voice";
 import { VoicePicker } from "./voice-picker";
 import { Board, type BoardLayout } from "./board";
 import { hand } from "./fonts";
@@ -117,7 +132,66 @@ type Anchor = { range: Range; el: Element; whole: boolean; target: Target; nth: 
  */
 type Live = { dx: number; dy: number; nx: number; ny: number; gone: boolean; clipEls: Element[] | null; noteInPane?: boolean };
 
-type Phase = "idle" | "loading" | "chapter" | "playing" | "paused" | "done";
+type Phase = "idle" | "loading" | "chapter" | "playing" | "paused" | "checkpoint" | "done";
+
+/* ── "Your turn" checks: types and the answer call ───────────────────── */
+
+type CheckOutcome = "covered" | "retry" | "reveal" | "redirect" | "skipped";
+/** POST /courses/lessons/:lessonId/checks/:checkId/answer, `data`. */
+type CheckReply = {
+  transcript: string;
+  points: { id: string; covered: boolean | null; p: number | null }[];
+  outcome: CheckOutcome;
+  /** False when the fallback route answered: the points are not scored and no ticks show. */
+  scored: boolean;
+  reply: { text: string; audio: string | null };
+  done: boolean;
+  attempt: number;
+};
+type CheckFail = { status: number; code: string; message: string };
+/** The closing note for an answer the API refused or never answered: honest about why, the lesson goes on. */
+function checkFailNote(f: CheckFail): { text: string; dim: string; error?: string } {
+  if (f.status === 429 && f.code === "limit") return { text: "That's today's limit for answers.", dim: "The lesson goes on.", error: f.message || undefined };
+  if (f.status === 429 && f.code === "person_cap") return { text: "That's your limit for answers today.", dim: "The lesson goes on.", error: f.message || undefined };
+  if (f.status === 503 && f.code === "budget") return { text: "Answers are paused for today.", dim: "The lesson goes on." };
+  if (f.status === 429) return { text: "Too many answers at once.", dim: "Moving on.", error: "Wait a minute before the next one." };
+  return { text: "Couldn't check that one.", dim: "Moving on.", error: "The answer service didn't reply. Your lesson is fine." };
+}
+/** What the dock shows during a check. `note` is a closing line (skipped, no answer, an error). */
+type CheckView =
+  | { s: "intro" }
+  | { s: "asking"; waiting: boolean }
+  | { s: "listening" }
+  | { s: "nudge" }
+  | { s: "typing"; error?: string }
+  | { s: "thinking"; answer: string | null; slow: boolean }
+  | { s: "result"; r: CheckReply }
+  | { s: "note"; text: string; dim: string; error?: string }
+  | { s: "handback" };
+type CheckRun = { ck: ExplainCheck; n: number; of: number; attempt: number; view: CheckView };
+type CheckAction =
+  | { k: "okay" | "off" | "answer" | "type" | "speak" | "skip" | "done" | "continue" | "replay" | "cap" | "handed" | "abort" }
+  | { k: "send"; text: string };
+/** Set once the first check's one-line intro has shown. */
+const CHECK_INTRO_KEY = "heyy-checkpoints-intro";
+/** Speech a check answer may run to (the API takes up to 30 s of audio). */
+const ANSWER_MAX_S = 30;
+const STYLE_NAMES: Record<TutorStyle, string> = { teacher: "Teacher", didi: "Didi", dost: "Dost" };
+const FREQ_NAMES: Record<CheckFrequency, string> = { often: "Often", sometimes: "Sometimes", off: "Off" };
+const MIC_PRIVACY = "Your answer goes to our speech service to be understood. We don't keep the recording.";
+const localFlag = (k: string) => {
+  try {
+    return localStorage.getItem(k) === "1";
+  } catch {
+    return true;
+  }
+};
+const setLocalFlag = (k: string) => {
+  try {
+    localStorage.setItem(k, "1");
+  } catch { }
+};
+const audioExt = (type: string) => (/mp4|m4a|aac/.test(type) ? "mp4" : /ogg/.test(type) ? "ogg" : /wav/.test(type) ? "wav" : "webm");
 /** Which line of the step is being spoken: the point, the margin note, or the board. */
 type Beat = "main" | "note" | "board";
 /** One spoken line and its clip. */
@@ -410,7 +484,7 @@ export function LessonTutor({
   /** null when signed out: unrecorded lines need an account (the "needs an account" modal, ../../account.tsx). */
   const account = useCoachUser();
   /** The modal on screen. `later`: what "Read without voice" / OK does when it means more than resuming. */
-  const [gate, setGate] = useState<{ reason: AccountGateReason; message?: string; later?: () => void } | null>(null);
+  const [gate, setGate] = useState<{ reason: AccountGateReason; message?: string; later?: () => void; close?: () => void } | null>(null);
   /** The voice budget ran out (503): a short note above the dock, not a modal. */
   const [resting, setResting] = useState(false);
   /** Captions only for this run: the API said no to a clip (401, 429) or the learner chose to read without voice. */
@@ -526,6 +600,23 @@ export function LessonTutor({
   const scheduleAnchor = useRef<() => void>(() => { });
   /** Screen geometry the pen works within: where targets scroll to, what the dock and board cover. */
   const geo = useRef({ scrollTo: 260, bottomReserve: 180, noteRight: Infinity });
+  /** "Your turn" checks: the one on screen, the ones asked this run, and the hooks the lesson loop calls. */
+  const [check, setCheck] = useState<CheckRun | null>(null);
+  const [askedIds, setAskedIds] = useState<string[]>([]);
+  const asked = useRef(new Set<string>());
+  const runCheckRef = useRef<(ck: ExplainCheck, token: number) => Promise<"next" | "replay">>(async () => "next");
+  const dueCheckRef = useRef<(chapter: number) => ExplainCheck | null>(() => null);
+  const abortCheckRef = useRef<() => void>(() => { });
+  /** The checks this lesson can ask (course lessons; the web drops any whose chapter is not in the plan). */
+  const checks = useMemo(() => {
+    if (practise) return [];
+    const ids = new Set(plan.chapters.map((c) => c.id));
+    return (plan.explainChecks ?? []).filter((c) => ids.has(c.after) && c.question?.trim() && c.points?.length);
+  }, [plan, practise]);
+  const freq = useCheckFrequency();
+  const tutorStyle = useTutorStyle();
+  /** The checks the learner's setting asks: Often all, Sometimes the first, Off none. */
+  const liveChecks = freq === "off" ? [] : freq === "sometimes" ? checks.slice(0, 1) : checks;
 
   useEffect(() => setHost(document.querySelector<HTMLElement>(".lv2")), []);
 
@@ -717,6 +808,39 @@ export function LessonTutor({
     setGate({ reason: c.error === 401 ? "voice" : "allowance", message: c.message || undefined });
   }, []);
 
+  /**
+   * The same refusal inside a "Your turn" check: captions only from here, and the same modal the first time (401 the
+   * voice sign-in, 429 the allowance), but the phase stays "checkpoint" (no lesson pause). Resolves when the modal
+   * closes, or at once when none opens.
+   */
+  const clipRefusedInCheck = useCallback(
+    (c: ClipError): Promise<void> => {
+      if (c.error === 503) {
+        clipRefused(c);
+        return Promise.resolve();
+      }
+      if (c.error !== 401 && c.error !== 429) return Promise.resolve();
+      muted.current = true;
+      if (c.error === 401) {
+        clearCoachAuth();
+        if (sessionFlag(VOICE_OFF_KEY) || sessionFlag(VOICE_ASKED_KEY)) return Promise.resolve();
+        setSessionFlag(VOICE_ASKED_KEY);
+      } else {
+        if (allowanceShown.current) return Promise.resolve();
+        allowanceShown.current = true;
+      }
+      return new Promise<void>((resolve) => {
+        const done = (off: boolean) => {
+          // As in closeGate: dismissing the voice sign-in turns the voice off for this session.
+          if (off && c.error === 401) setSessionFlag(VOICE_OFF_KEY);
+          resolve();
+        };
+        setGate({ reason: c.error === 401 ? "voice" : "allowance", message: c.message || undefined, later: () => done(true), close: () => done(c.error === 401) });
+      });
+    },
+    [clipRefused],
+  );
+
   useEffect(() => {
     if (!resting) return;
     const t = window.setTimeout(() => setResting(false), 6000);
@@ -746,7 +870,7 @@ export function LessonTutor({
    * cues and the board.
    */
   const speak = useCallback(
-    async (s: Line, token: number, onStart: () => void, onTime: (ms: number, times: number[]) => void) => {
+    async (s: Line, token: number, onStart: () => void, onTime: (ms: number, times: number[]) => void, captionsOnly = false, inCheck = false) => {
       // Captions follow what the voice says (`shownOf`); cues and the board count the words of `say`, so a clip in
       // another language reports its timings to them in proportion.
       const parts = shownOf(s).trim().split(/\s+/);
@@ -756,7 +880,7 @@ export function LessonTutor({
         sayTotal === total ? t : Array.from({ length: sayTotal }, (_, i) => t[Math.min(total - 1, Math.floor((i * total) / sayTotal))]);
       // Another language: a clip that fails is fetched again (1 s, then 3 s), never read out in an English voice.
       const local = !english || Boolean(s.audio?.text);
-      let clip: Clip | null = s.audio && !muted.current ? await fetchClip(s.audio.src) : null;
+      let clip: Clip | null = s.audio && !muted.current && !captionsOnly ? await fetchClip(s.audio.src) : null;
       // 401 and 429 are answers, not glitches: never retried.
       if (s.audio && clip && "error" in clip && clip.error !== 401 && clip.error !== 429 && local)
         for (const wait of CLIP_RETRY_MS) {
@@ -768,9 +892,14 @@ export function LessonTutor({
         }
       if (run.current !== token) return;
       if (clip && "error" in clip) {
-        clipRefused(clip);
-        // The modal (if it opened) holds the lesson here until it closes.
-        await waitWhilePaused();
+        if (inCheck) {
+          // A check's question: the check stays on screen and the question runs as captions after the modal closes.
+          await clipRefusedInCheck(clip);
+        } else {
+          clipRefused(clip);
+          // The modal (if it opened) holds the lesson here until it closes.
+          await waitWhilePaused();
+        }
         if (run.current !== token) return;
       }
       const url = clip && "url" in clip ? clip.url : null;
@@ -830,7 +959,7 @@ export function LessonTutor({
         return;
       }
 
-      if (muted.current || (s.audio && local)) {
+      if (muted.current || captionsOnly || (s.audio && local)) {
         // Captions only (no account, allowance used), or the clip still won't load: the caption runs word by word at
         // speaking pace (so cues and the board follow it), holding while paused, then the lesson goes on.
         setVoice("captions");
@@ -902,7 +1031,7 @@ export function LessonTutor({
       });
       if (run.current === token) setWords(total);
     },
-    [fetchClip, english, clipRefused],
+    [fetchClip, english, clipRefused, clipRefusedInCheck],
   );
 
   /* ── Ink ────────────────────────────────────────────────────────────── */
@@ -1439,13 +1568,26 @@ export function LessonTutor({
           setNoteFocus([]);
         }
         await sleep(300);
+        // The chapter's last step: a "Your turn" check when one follows it.
+        if (!stale() && (i === steps.length - 1 || steps[i + 1].chapter !== s.chapter)) {
+          const ck = dueCheckRef.current(s.chapter);
+          if (ck) {
+            const r = await runCheckRef.current(ck, token);
+            if (stale()) return;
+            if (r === "replay") {
+              // "Replay the section": the chapter again from its card. Its check is not asked again this run.
+              i = chapters[s.chapter].start - 1;
+              continue;
+            }
+          }
+        }
       }
       if (stale()) return;
       setPhase("done");
       setPen((p) => ({ ...p, on: false }));
       saveTutorPosition(lessonKey, { v: plan.version, chapter: 0, done: true });
     },
-    [steps, lessonKey, plan.version, prefetch, locate, speak, draw, clearInk],
+    [steps, chapters, lessonKey, plan.version, prefetch, locate, speak, draw, clearInk],
   );
 
   /** The audio graph must be created inside a click, for autoplay rules. */
@@ -1495,6 +1637,7 @@ export function LessonTutor({
     paused.current = false;
     resumeWaiters.current.splice(0).forEach((r) => r());
     level.current = 0;
+    abortCheckRef.current();
   };
 
   const start = async (chapter: number) => {
@@ -1548,6 +1691,7 @@ export function LessonTutor({
     const g = gate;
     setGate(null);
     if (later && g?.later) return g.later();
+    if (!later && g?.close) return g.close();
     if (g?.reason === "voice" && gatePaused.current) setSessionFlag(VOICE_OFF_KEY);
     if (gatePaused.current) {
       gatePaused.current = false;
@@ -1558,6 +1702,12 @@ export function LessonTutor({
   };
 
   const jumpTo = (chapter: number) => {
+    // The same chapter replayed twice: Hey Coach offers to explain it another way.
+    if (phase !== "idle" && chapter <= (steps[index]?.chapter ?? 0)) {
+      const n = (replays.current.get(chapter) ?? 0) + 1;
+      replays.current.set(chapter, n);
+      if (n >= 2) offerCoach(chapter);
+    }
     setMenuOpen(false);
     const token = ++run.current;
     halt();
@@ -1618,6 +1768,504 @@ export function LessonTutor({
     skipRequested.current = true;
     skip.current?.();
   };
+
+  /* ── "Your turn" checks ─────────────────────────────────────────────── */
+
+  // The account and Hey Coach as of now, for the check loop (it runs across renders).
+  const accountRef = useRef(account);
+  const hcRef = useRef(hc);
+  useEffect(() => {
+    accountRef.current = account;
+    hcRef.current = hc;
+  });
+  const waiters = useRef(new Set<{ kinds: string[]; resolve: (a: CheckAction | null) => void }>());
+  /** A learner action during a check (a button, a key, a timer), for whichever step of the check waits for it. */
+  const act = useCallback((a: CheckAction) => {
+    for (const w of waiters.current) {
+      if (a.k !== "abort" && !w.kinds.includes(a.k)) continue;
+      waiters.current.delete(w);
+      w.resolve(a);
+      if (a.k !== "abort") return;
+    }
+  }, []);
+  /** Waits for one of `kinds` (null after `ms`, or when cancelled). An abort always wakes it. */
+  const waitAct = (kinds: CheckAction["k"][], ms?: number) => {
+    let w: { kinds: string[]; resolve: (a: CheckAction | null) => void } | null = null;
+    const p = new Promise<CheckAction | null>((resolve) => {
+      let t = 0;
+      const me = {
+        kinds,
+        resolve: (a: CheckAction | null) => {
+          window.clearTimeout(t);
+          resolve(a);
+        },
+      };
+      w = me;
+      waiters.current.add(me);
+      if (ms != null)
+        t = window.setTimeout(() => {
+          if (waiters.current.delete(me)) resolve(null);
+        }, ms);
+    });
+    return Object.assign(p, {
+      cancel: () => {
+        if (w && waiters.current.delete(w)) w.resolve(null);
+      },
+    });
+  };
+  const checkFetch = useRef<AbortController | null>(null);
+  /** Mic loudness while the learner answers (the level ring). */
+  const micLevel = useRef(0);
+  const [typed, setTyped] = useState("");
+  const typedRef = useRef("");
+  const typeBox = useRef<HTMLTextAreaElement | null>(null);
+  /** The question or the reply is playing (the orb speaks). */
+  const [checkSpeaking, setCheckSpeaking] = useState(false);
+  /** When the learner started talking, for the answer timer. */
+  const [speechAt, setSpeechAt] = useState<number | null>(null);
+  const [clockNow, setClockNow] = useState(0);
+  const replySeq = useRef(0);
+  /** "retry" and "reveal" outcomes this lesson: two of them bring the Hey Coach chip. */
+  const misses = useRef(0);
+
+  /* "Coach steps in": one chip above the dock, at most once per chapter; dismissing it ends it for the lesson. */
+  const [coachChip, setCoachChip] = useState<number | null>(null);
+  const chipShown = useRef(new Set<number>());
+  const chipDismissed = useRef(false);
+  const replays = useRef(new Map<number, number>());
+  const offerCoach = (ci: number) => {
+    if (practise || ci < 0 || chipDismissed.current || chipShown.current.has(ci) || !hcRef.current.available) return;
+    chipShown.current.add(ci);
+    setCoachChip(ci);
+  };
+  const offerCoachRef = useRef(offerCoach);
+  useEffect(() => {
+    offerCoachRef.current = offerCoach;
+  });
+  useEffect(() => {
+    if (coachChip == null) return;
+    // Shown for 12 s (after its 0.4 s entrance); not answering counts as shown, not as dismissed.
+    const t = window.setTimeout(() => setCoachChip(null), 12_400);
+    return () => window.clearTimeout(t);
+  }, [coachChip]);
+  const pausedChapter = steps[index]?.chapter ?? 0;
+  useEffect(() => {
+    // Paused for over a minute mid-chapter (the learner's own pause, not a modal).
+    if (phase !== "paused" || gate) return;
+    const t = window.setTimeout(() => offerCoachRef.current(pausedChapter), 60_000);
+    return () => window.clearTimeout(t);
+  }, [phase, gate, pausedChapter]);
+
+  const abortCheck = () => {
+    act({ k: "abort" });
+    checkFetch.current?.abort();
+    checkFetch.current = null;
+    clarify.finishAnswer(false);
+    micLevel.current = 0;
+    setCheck(null);
+    setCheckSpeaking(false);
+  };
+
+  /** A reply's audio (a data: URL from the API) as a clip the tutor's player can play. */
+  const clipFromData = (data: string): StepAudio | undefined => {
+    if (!data.startsWith("data:")) return { src: data, ms: 0 };
+    try {
+      const comma = data.indexOf(",");
+      const type = data.slice(5, comma).split(";")[0] || "audio/mpeg";
+      const bin = atob(data.slice(comma + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+      const key = `check-reply:${++replySeq.current}`;
+      clips.current.set(key, Promise.resolve({ url: URL.createObjectURL(new Blob([bytes], { type })) }));
+      return { src: key, ms: 0 };
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** One answer to the API: spoken (multipart), typed (JSON) or a skip. Never throws; aborts after 25 s. */
+  const postAnswer = async (ck: ExplainCheck, input: { audio?: Blob; text?: string; skip?: boolean }): Promise<CheckReply | CheckFail> => {
+    const ctl = new AbortController();
+    if (!input.skip) checkFetch.current = ctl;
+    const t = window.setTimeout(() => ctl.abort(), 25_000);
+    const style = readTutorStyle();
+    const lng = lang || "auto";
+    try {
+      const url = `${PUBLIC_API}/courses/lessons/${encodeURIComponent(plan.source)}/checks/${encodeURIComponent(ck.id)}/answer`;
+      let init: RequestInit;
+      if (input.audio) {
+        const form = new FormData();
+        form.append("lang", lng);
+        form.append("style", style);
+        form.append("audio", input.audio, `answer.${audioExt(input.audio.type)}`);
+        init = { method: "POST", body: form };
+      } else
+        init = {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input.skip ? { skip: "true", lang: lng, style } : { text: input.text, lang: lng, style }),
+        };
+      const r = await coachFetch(url, { ...init, signal: ctl.signal });
+      const j = (await r.json().catch(() => null)) as { code?: unknown; message?: unknown; data?: CheckReply } | null;
+      if (!r.ok) return { status: r.status, code: typeof j?.code === "string" ? j.code : "", message: typeof j?.message === "string" ? j.message : "" };
+      const d = (j && "data" in j ? j.data : j) as CheckReply | null;
+      if (!d || typeof d.outcome !== "string" || !d.reply || typeof d.reply.text !== "string") return { status: 0, code: "bad", message: "" };
+      return { ...d, points: Array.isArray(d.points) ? d.points : [] };
+    } catch {
+      return { status: 0, code: "network", message: "" };
+    } finally {
+      window.clearTimeout(t);
+      if (checkFetch.current === ctl) checkFetch.current = null;
+    }
+  };
+
+  /**
+   * One "Your turn" check, start to hand-back: the question, the answer (spoken through Hey Coach's mic, or typed),
+   * the server's verdict and reply, one more try when it says so, then back to the lesson. Resolves "replay" when the
+   * learner asks to replay the section. Any failure skips quietly with a short note; the lesson always goes on.
+   */
+  const runCheckBody = async (ck: ExplainCheck, token: number, cap: { t: number }): Promise<"next" | "replay"> => {
+    const stale = () => run.current !== token;
+    asked.current.add(ck.id);
+    setAskedIds([...asked.current]);
+    const list = readCheckFrequency() === "sometimes" ? checks.slice(0, 1) : checks;
+    const n = Math.max(1, list.findIndex((c) => c.id === ck.id) + 1);
+    const show = (view: CheckView, attempt?: number) => setCheck((c) => ({ ck, n, of: list.length, attempt: attempt ?? c?.attempt ?? 1, view }));
+    const signedOut = accountRef.current === null;
+    setPen((p) => ({ ...p, on: false }));
+    setWords(0);
+    setTyped("");
+    typedRef.current = "";
+    show({ s: "asking", waiting: false }, 1);
+    setPhase("checkpoint");
+    const handBack = async () => {
+      show({ s: "handback" });
+      await waitAct(["handed"], 2500);
+      window.clearTimeout(cap.t);
+      if (!stale()) setCheck(null);
+      return "next" as const;
+    };
+    const note = async (text: string, dim: string, ms: number, error?: string) => {
+      show({ s: "note", text, dim, error });
+      await sleep(ms);
+      return stale() ? ("next" as const) : handBack();
+    };
+    const say = async (text: string, audio?: StepAudio) => {
+      setWords(0);
+      await speak({ say: text, audio }, token, () => setCheckSpeaking(true), () => { }, !audio || muted.current, true);
+      setCheckSpeaking(false);
+    };
+
+    // The very first check: one line on what these are.
+    if (!localFlag(CHECK_INTRO_KEY)) {
+      setLocalFlag(CHECK_INTRO_KEY);
+      show({ s: "intro" });
+      const a = await waitAct(["okay", "off"], 6000);
+      if (stale()) return "next";
+      if (a?.k === "off") {
+        saveTutorPref(CHECKS_KEY, "off");
+        return handBack();
+      }
+    }
+
+    // The question. "Answer now", "Type" or "Skip" cut it short. Signed out, an unrecorded question is captions only.
+    show({ s: "asking", waiting: false });
+    const qAudio = ck.audio && !(signedOut && isNarrationEndpoint(ck.audio.src)) ? ck.audio : undefined;
+    const early = waitAct(["answer", "type", "skip"]);
+    const first = await Promise.race([say(ck.question, qAudio).then(() => null), early]);
+    if (stale()) return "next";
+    if (first) skip.current?.();
+    else early.cancel();
+    // 90 s from the end of the question, whatever is happening, the check wraps up.
+    cap.t = window.setTimeout(() => act({ k: "cap" }), 90_000);
+
+    let mode: "voice" | "type" | "wait" | "skip" =
+      first?.k === "skip"
+        ? "skip"
+        : first?.k === "type"
+          ? "type"
+          : first?.k === "answer"
+            ? "voice"
+            : signedOut
+              ? "type"
+              : hcRef.current.available && micOn(hcRef.current.mic)
+                ? "voice"
+                : "wait";
+    let start = first?.k === "answer";
+    let nudged = false;
+    let attempt = 1;
+    let micNote: string | undefined;
+    for (let turn = 0; turn < 4; turn++) {
+      let input: { audio?: Blob; text?: string } | null = null;
+      while (!input) {
+        if (stale()) return "next";
+        if (mode === "skip") {
+          void postAnswer(ck, { skip: true });
+          return note("Skipped. We'll keep going.", "", 800);
+        }
+        if (mode === "wait") {
+          // The mic is off: "Tap to answer" turns it on. It never starts by itself.
+          show({ s: "asking", waiting: true }, attempt);
+          const a = await waitAct(["answer", "type", "skip", "cap"]);
+          mode = a?.k === "answer" ? "voice" : a?.k === "type" ? "type" : "skip";
+          start = a?.k === "answer";
+          continue;
+        }
+        if (mode === "type") {
+          show({ s: "typing", error: micNote }, attempt);
+          const a = await waitAct(["send", "skip", "speak", "cap"]);
+          if (a?.k === "send") input = { text: a.text };
+          else if (a?.k === "speak") {
+            mode = "voice";
+            start = true;
+          } else if (a?.k === "cap" && typedRef.current.trim()) input = { text: typedRef.current.trim() };
+          else mode = "skip";
+          continue;
+        }
+        // Spoken: Hey Coach's mic records until 2 s of quiet, 8 s of silence, or 30 s.
+        show(nudged ? { s: "nudge" } : { s: "listening" }, attempt);
+        setSpeechAt(null);
+        const rec = clarify.recordAnswer({
+          endSilenceMs: 2000,
+          noSpeechMs: 8000,
+          maxMs: ANSWER_MAX_S * 1000,
+          start,
+          onLevel: (v) => (micLevel.current = v),
+          onSpeech: () => {
+            setSpeechAt(Date.now());
+            setCheck((c) => (c && c.view.s === "nudge" ? { ...c, view: { s: "listening" } } : c));
+          },
+        });
+        start = false;
+        const other = waitAct(["done", "type", "skip", "cap"]);
+        const got = await Promise.race([rec.then((r) => ({ r, a: undefined })), other.then((a) => ({ a, r: undefined }))]);
+        let r: RecordedAnswer | null;
+        if (got.a !== undefined) {
+          const a = got.a;
+          clarify.finishAnswer(a?.k === "done" || a?.k === "cap");
+          r = await rec;
+          micLevel.current = 0;
+          if (stale()) return "next";
+          if (a?.k === "type" || a?.k === "skip") {
+            mode = a.k;
+            continue;
+          }
+          if (a?.k === "cap" && !r?.blob) {
+            mode = "skip";
+            continue;
+          }
+        } else {
+          other.cancel();
+          r = got.r ?? null;
+        }
+        micLevel.current = 0;
+        if (stale()) return "next";
+        if (!r) {
+          // The mic is off, or would not start: typing still works.
+          const blocked = hcRef.current.mic === "error";
+          micNote = blocked ? "The mic is blocked. Typing still works." : undefined;
+          mode = blocked ? "type" : "wait";
+          continue;
+        }
+        if (r.blob) {
+          input = { audio: r.blob };
+          break;
+        }
+        if (r.end === "cancelled") {
+          mode = "wait";
+          continue;
+        }
+        // Silence: a nudge the first time, then the check moves on.
+        if (!nudged) {
+          nudged = true;
+          continue;
+        }
+        void postAnswer(ck, { skip: true });
+        return note("No answer, no problem.", "Moving on.", 1600);
+      }
+
+      // Checking. At least 600 ms on screen, so a fast answer doesn't flash.
+      show({ s: "thinking", answer: input.text ?? null, slow: false }, attempt);
+      const slow = window.setTimeout(
+        () => setCheck((c) => (c && c.view.s === "thinking" ? { ...c, view: { ...c.view, slow: true } } : c)),
+        3000,
+      );
+      const posted = Promise.all([postAnswer(ck, input), sleep(600)]).then(([r]) => r);
+      // Skip (or Esc) while checking: the request is dropped and the lesson goes on.
+      const skipped = waitAct(["skip"]);
+      const raced = await Promise.race([posted.then((r) => ({ r, a: undefined })), skipped.then((a) => ({ a, r: undefined }))]);
+      window.clearTimeout(slow);
+      if (stale()) return "next";
+      if (raced.a !== undefined || !raced.r) {
+        checkFetch.current?.abort();
+        checkFetch.current = null;
+        return note("Skipped. We'll keep going.", "", 800);
+      }
+      skipped.cancel();
+      const res = raced.r;
+      if ("status" in res) {
+        if (res.status === 401 && input.audio) {
+          // The session ended: the account modal. "Type my answer instead" opens typing.
+          clearCoachAuth();
+          const c = await new Promise<"type" | "close">((resolve) =>
+            setGate({ reason: "explain", later: () => resolve("type"), close: () => resolve("close") }),
+          );
+          if (stale()) return "next";
+          if (c === "close") return note("Skipped. We'll keep going.", "", 800);
+          mode = "type";
+          continue;
+        }
+        if (res.status === 400 && res.code === "empty" && input.audio && !nudged) {
+          // Nothing heard in the recording: the nudge, then listen again.
+          nudged = true;
+          mode = "voice";
+          continue;
+        }
+        if (res.status === 409) return handBack();
+        const why = checkFailNote(res);
+        return note(why.text, why.dim, 2500, why.error);
+      }
+      if (res.outcome === "retry" || res.outcome === "reveal") {
+        misses.current++;
+        if (misses.current >= 2) offerCoachRef.current(chapters.findIndex((c) => c.id === ck.after));
+      }
+      if (res.outcome === "skipped") return note("Skipped. We'll keep going.", "", 800);
+      attempt = res.attempt || attempt;
+      show({ s: "result", r: res }, res.done ? attempt : attempt + 1);
+      // The reply plays (or runs as captions); the buttons work meanwhile.
+      const during = waitAct(res.done ? ["continue", "replay"] : ["answer", "type", "skip"]);
+      const replyAudio = res.reply.audio ? clipFromData(res.reply.audio) : undefined;
+      let a = await Promise.race([say(res.reply.text || "Good question.", replyAudio).then(() => null), during]);
+      if (stale()) return "next";
+      if (a) skip.current?.();
+      else during.cancel();
+      if (res.done) {
+        a ??= await waitAct(["continue", "replay"], res.outcome === "covered" ? 1200 : 2000);
+        if (stale()) return "next";
+        if (a?.k === "replay") {
+          window.clearTimeout(cap.t);
+          setCheck(null);
+          return "replay";
+        }
+        return handBack();
+      }
+      // Not yet: one more try, answered the same way as before unless the learner picked another.
+      attempt++;
+      nudged = false;
+      if (a?.k === "skip" || a?.k === "type") mode = a.k;
+      else if (a?.k === "answer") {
+        mode = "voice";
+        start = true;
+      } else mode = input.audio ? "voice" : "type";
+      if (mode === "type") {
+        setTyped("");
+        typedRef.current = "";
+      }
+    }
+    return handBack();
+  };
+  /** runCheckBody, made safe: the 90 s cap never outlives its check, and a throw ends the check quietly. */
+  const runCheck = async (ck: ExplainCheck, token: number): Promise<"next" | "replay"> => {
+    const cap = { t: 0 };
+    try {
+      return await runCheckBody(ck, token, cap);
+    } catch (err) {
+      console.warn("check failed", err);
+      return "next";
+    } finally {
+      window.clearTimeout(cap.t);
+      if (run.current === token) {
+        // Whatever ended the check, nothing of it stays running: no request, no recording, no check UI.
+        checkFetch.current?.abort();
+        checkFetch.current = null;
+        clarify.finishAnswer(false);
+        micLevel.current = 0;
+        setCheckSpeaking(false);
+        setCheck(null);
+      }
+    }
+  };
+  useEffect(() => {
+    runCheckRef.current = runCheck;
+    abortCheckRef.current = abortCheck;
+    dueCheckRef.current = (ci) => {
+      const f = readCheckFrequency();
+      if (f === "off" || practise) return null;
+      const ck = (f === "sometimes" ? checks.slice(0, 1) : checks).find((c) => c.after === chapters[ci]?.id);
+      return ck && !asked.current.has(ck.id) ? ck : null;
+    };
+  });
+
+  /** The mic button in a check (a tap). Signed out it opens the account modal; its "later" opens typing. */
+  const answerNow = () => {
+    if (accountRef.current === null) {
+      setGate({ reason: "explain", later: () => act({ k: "type" }) });
+      return;
+    }
+    act({ k: "answer" });
+  };
+  const sendTyped = () => {
+    const t = typed.trim();
+    if (t) act({ k: "send", text: t.slice(0, 1200) });
+  };
+  const cv = phase === "checkpoint" ? (check?.view ?? null) : null;
+  const cvKind = cv?.s ?? null;
+  // Typing opens with the cursor in the box (the one time a check moves focus).
+  useEffect(() => {
+    if (cvKind === "typing") typeBox.current?.focus({ preventScroll: true });
+  }, [cvKind]);
+  // The answer timer ticks once a second while the learner talks.
+  useEffect(() => {
+    if (cvKind !== "listening" || speechAt == null) return;
+    setClockNow(Date.now());
+    const iv = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(iv);
+  }, [cvKind, speechAt]);
+  // Keys in a check (not while typing in a box, and Space never when a button has focus).
+  useEffect(() => {
+    if (!cv) return;
+    const v = cv;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || menuOpen || gate || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      const field = !!t?.closest("input, textarea, [contenteditable='true']");
+      const onButton = !!t?.closest("button, a");
+      const open = v.s === "asking" || v.s === "listening" || v.s === "nudge" || v.s === "typing" || v.s === "thinking" || (v.s === "result" && !v.r.done);
+      if (e.key === "Escape") {
+        if (open) {
+          e.preventDefault();
+          act({ k: "skip" });
+        }
+        return;
+      }
+      if (field) return;
+      if (e.key === " " && !onButton) {
+        if (v.s === "asking") {
+          e.preventDefault();
+          answerNow();
+        } else if (v.s === "listening" || v.s === "nudge") {
+          e.preventDefault();
+          act({ k: "done" });
+        }
+      } else if (e.key === "Enter" && !onButton) {
+        if (v.s === "listening" || v.s === "nudge") act({ k: "done" });
+        else if (v.s === "result" && v.r.done) act({ k: "continue" });
+        else if (v.s === "intro") act({ k: "okay" });
+        else return;
+        e.preventDefault();
+      } else if (e.key === "t" || e.key === "T") {
+        if (v.s === "asking" || v.s === "listening" || v.s === "nudge" || (v.s === "result" && !v.r.done)) {
+          e.preventDefault();
+          act({ k: "type" });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // answerNow reads refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cv, menuOpen, gate, act]);
+
 
   // "Hey Coach" (../clarify) pauses the lesson while it answers a question, then resumes it. It only ever resumes a
   // lesson it paused itself (`handled`), so a learner's own pause is never undone.
@@ -1704,7 +2352,96 @@ export function LessonTutor({
   const doneWords = lineWords.slice(0, lineAt).reduce((a, b) => a + b, 0) + sayWords;
   const stepFrac = phase === "playing" || phase === "paused" ? Math.min(1, doneWords / stepWords) : 0;
   const orbMode: OrbMode =
-    phase === "loading" || phase === "chapter" ? "thinking" : phase === "playing" ? "speaking" : "idle";
+    phase === "checkpoint"
+      ? checkSpeaking
+        ? "speaking"
+        : cv?.s === "thinking"
+          ? "thinking"
+          : "idle"
+      : phase === "loading" || phase === "chapter"
+        ? "thinking"
+        : phase === "playing"
+          ? "speaking"
+          : "idle";
+  /* The dock in check mode: what each slot shows (CheckDock* below build it). */
+  const ck = check?.ck ?? null;
+  const checkChapters = new Map(liveChecks.map((c) => [c.after, c.id]));
+  const micShown = hc.available;
+  const handLine = /^hi/i.test(lang ?? "") ? "Chalo, next section\u2026" : "Back to the lesson\u2026";
+  const voiceName = (voiceNames?.[tutorVoice] ?? TUTOR_VOICES[tutorVoice]).name;
+  const secondsLeft = speechAt == null ? ANSWER_MAX_S : Math.max(0, ANSWER_MAX_S - Math.floor((clockNow - speechAt) / 1000));
+  const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  const scoredPoints =
+    cv?.s === "result" && cv.r.scored && ck
+      ? ck.points
+        .map((p) => ({ ...p, covered: cv.r.points.find((x) => x.id === p.id)?.covered }))
+        .filter((p): p is typeof p & { covered: boolean } => typeof p.covered === "boolean")
+      : [];
+  const coveredN = scoredPoints.filter((p) => p.covered).length;
+  const ckHead: { chip: [string, keyof typeof CHIP_TONE]; sub?: React.ReactNode; hint?: React.ReactNode } | null =
+    !cv || !check
+      ? null
+      : cv.s === "intro"
+        ? { chip: ["New", "volt"], sub: `Check ${check.n} of ${check.of}`, hint: "Answers are not graded" }
+        : cv.s === "asking"
+          ? { chip: ["Your turn", "volt"], sub: `Check ${check.n} of ${check.of}`, hint: cv.waiting ? "Your turn to answer" : "Question" }
+          : cv.s === "listening"
+            ? {
+              chip: ["Your turn", "volt"],
+              sub: (
+                <span className="inline-flex items-center gap-1.5 text-[#d6ff2e]">
+                  <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-[#ff4410]" /> Listening
+                </span>
+              ),
+              hint: (
+                <>
+                  {mmss(ANSWER_MAX_S - secondsLeft)} · <Kbd>Enter</Kbd> when done
+                </>
+              ),
+            }
+            : cv.s === "nudge"
+              ? { chip: ["Your turn", "volt"], sub: "Listening", hint: "0:00 · waiting" }
+              : cv.s === "typing"
+                ? {
+                  chip: ["Your turn", "volt"],
+                  sub: "Typing",
+                  hint: (
+                    <>
+                      <Kbd>Enter</Kbd> to send · <Kbd>Esc</Kbd> to skip
+                    </>
+                  ),
+                }
+                : cv.s === "thinking"
+                  ? { chip: ["Checking", "dim"], hint: cv.slow ? "Still reading. Long answers take a second." : "Reading your answer\u2026" }
+                  : cv.s === "result"
+                    ? cv.r.outcome === "covered" && !cv.r.scored
+                      ? // Not scored (fallback route, or scoring timed out): thanks and the model answer, never praise.
+                        { chip: ["Thanks", "volt"], hint: "Model answer" }
+                      : cv.r.outcome === "covered"
+                      ? {
+                        chip: ["Nice", "volt"],
+                        sub: scoredPoints.length ? `${coveredN} of ${scoredPoints.length} points` : undefined,
+                        hint: `${voiceName} · ${STYLE_NAMES[tutorStyle]}`,
+                      }
+                      : cv.r.outcome === "retry"
+                        ? { chip: ["One more try", "lilac"], sub: `Try ${check.attempt} of 2`, hint: "Hint" }
+                        : cv.r.outcome === "reveal"
+                          ? { chip: ["Here\u2019s the idea", "peach"], hint: "Model answer" }
+                          : { chip: ["Later", "grey"] }
+                    : null;
+  const ckAnnounce = !cv || !ck
+    ? ""
+    : cv.s === "asking" && !cv.waiting
+      ? `Your turn. ${ck.question}`
+      : cv.s === "thinking"
+        ? "Checking your answer."
+        : cv.s === "result"
+          ? cv.r.reply.text
+          : cv.s === "note"
+            ? `${cv.text} ${cv.dim}`
+            : cv.s === "listening" && speechAt != null && secondsLeft <= 10
+              ? "10 seconds left."
+              : "";
   const status =
     phase === "done"
       ? "Done"
@@ -1732,6 +2469,275 @@ export function LessonTutor({
       : beat === "main"
         ? sayWords
         : Infinity;
+
+  /** A caption that lights up word by word as it is spoken (`words` counts spoken words), the rest dim. */
+  const spokenText = (text: string, cls?: string) => {
+    const ws = text.split(/\s+/).filter(Boolean);
+    return (
+      <p className={cn("text-[15px] leading-snug sm:text-[16.5px]", cls)}>
+        {ws.map((w, i) => (
+          <span key={i} className={cn("transition-colors duration-200", i < words ? "text-[#f3f0e4]" : "text-[#6f6c64]")}>
+            {w}{" "}
+          </span>
+        ))}
+      </p>
+    );
+  };
+  const questionLine = () => ck && <p className="truncate text-[12.5px] text-[#8f8b80]">{ck.question}</p>;
+  /** Row 2 of the dock in check mode. */
+  const renderCheckBody = () => {
+    if (!cv || !ck) return null;
+    switch (cv.s) {
+      case "intro":
+        return (
+          <div>
+            <p className="text-[15px] leading-snug sm:text-[16.5px]">
+              I&rsquo;ll ask you to explain things. <span className="text-[#6f6c64]">Answers are not graded.</span>
+            </p>
+            <p className="mt-0.5 text-[13px] text-[#8f8b80]">Say it out loud or type it. Skip any time.</p>
+          </div>
+        );
+      case "asking":
+        return (
+          <div>
+            {spokenText(ck.question)}
+            {cv.waiting && micShown && <p className="mt-1 text-[12px] leading-snug text-[#8f8b80] max-sm:hidden">{MIC_PRIVACY}</p>}
+          </div>
+        );
+      case "listening":
+      case "nudge":
+        return (
+          <div>
+            {questionLine()}
+            {cv.s === "nudge" ? (
+              <p className="text-[15px] leading-snug sm:text-[16.5px]">
+                Take your time. <span className="text-[#6f6c64]">Or tap Skip.</span>
+              </p>
+            ) : (
+              <p aria-live="off" className="text-[15px] leading-snug sm:text-[16.5px]">
+                Listening<span className="heyy-dots" aria-hidden />
+              </p>
+            )}
+            <p className="mt-0.5 text-[12px] leading-snug text-[#8f8b80] max-sm:hidden">{MIC_PRIVACY}</p>
+          </div>
+        );
+      case "typing":
+        return (
+          <div>
+            {questionLine()}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendTyped();
+              }}
+              className="mt-1.5 flex items-end gap-2 rounded-[14px] border border-[rgb(255_255_255/0.14)] bg-[rgb(255_255_255/0.06)] p-1.5 pl-3 focus-within:border-[#d6ff2e]"
+            >
+              <textarea
+                ref={typeBox}
+                value={typed}
+                maxLength={1200}
+                rows={1}
+                aria-label="Your answer"
+                placeholder="Type your answer. Your own words are fine."
+                onChange={(e) => {
+                  setTyped(e.target.value);
+                  typedRef.current = e.target.value;
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    sendTyped();
+                  }
+                }}
+                className="max-h-[4.5em] min-h-[1.5em] flex-1 resize-none bg-transparent py-1 text-[15px] leading-snug text-[#f3f0e4] [field-sizing:content] placeholder:text-[#6f6c64] focus:outline-none"
+              />
+              {typed.length >= 1000 && (
+                <span className="lv2-mono shrink-0 self-center text-[11px] text-[#8f8b80]">{typed.length.toLocaleString("en-IN")}/1,200</span>
+              )}
+              <button
+                type="submit"
+                disabled={!typed.trim()}
+                aria-label="Send answer"
+                className="grid size-8 shrink-0 place-items-center rounded-full bg-[#d6ff2e] text-[#0a0a08] disabled:opacity-40"
+              >
+                <ArrowUp size={16} aria-hidden />
+              </button>
+            </form>
+            {cv.error && <p className="mt-1 text-[12.5px] text-[#ff9b73]">{cv.error}</p>}
+          </div>
+        );
+      case "thinking":
+        return (
+          <div>
+            {cv.answer ? (
+              <p className="line-clamp-2 text-[14px] leading-snug text-[#8f8b80]">&ldquo;{cv.answer}&rdquo;</p>
+            ) : (
+              <p className="text-[14px] leading-snug text-[#8f8b80]">
+                Checking<span className="heyy-dots" aria-hidden />
+              </p>
+            )}
+            <ThinkingPills points={ck.points} />
+          </div>
+        );
+      case "result": {
+        const r = cv.r;
+        const ticks = scoredPoints.length > 0 && <PointTicks points={scoredPoints} />;
+        const text = r.reply.text;
+        if (r.outcome === "retry") {
+          // The hint, its first clause underlined like the pen does on the page.
+          const cut = text.search(/[,;:.!?।]\s/);
+          const head = cut > 0 ? text.slice(0, cut + 1) : text;
+          const tail = cut > 0 ? text.slice(cut + 1) : "";
+          return (
+            <div>
+              {ticks}
+              <p className={cn("text-[15px] leading-snug sm:text-[16.5px]", ticks && "mt-1.5")}>
+                <span className="lv2-mono mr-1.5 text-[11px] uppercase text-[#ffc2de]">Hint</span>
+                <span className="heyy-pen">{head}</span>
+                <span className="text-[#c6c2b4]">{tail}</span>
+              </p>
+            </div>
+          );
+        }
+        if (r.outcome === "reveal")
+          return (
+            <div>
+              {ticks}
+              <div className={cn("rounded-[14px] bg-[rgb(255_255_255/0.06)] p-3", ticks && "mt-2")}>
+                <p className="lv2-mono text-[10.5px] uppercase text-[#8f8b80]">The short answer</p>
+                <p className="mt-1 text-[15px] leading-snug max-sm:line-clamp-4">{text}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => act({ k: "replay" })}
+                className="mt-1.5 inline-flex items-center gap-1.5 text-[13px] text-[#c6c2b4] underline underline-offset-4 hover:text-white"
+              >
+                <RotateCcw size={13} aria-hidden /> Replay the section
+              </button>
+            </div>
+          );
+        if (r.outcome === "redirect")
+          return text && text !== "Good question." ? (
+            spokenText(text)
+          ) : (
+            <p className="text-[15px] leading-snug sm:text-[16.5px]">
+              Good question. <span className="text-[#6f6c64]">Ask Hey Coach about that after this section.</span>
+            </p>
+          );
+        return (
+          <div>
+            {ticks}
+            <div className={ticks ? "mt-1.5" : undefined}>{spokenText(text)}</div>
+          </div>
+        );
+      }
+      case "note":
+        return (
+          <div>
+            <p className="text-[15px] leading-snug sm:text-[16.5px]">
+              {cv.text} {cv.dim && <span className="text-[#6f6c64]">{cv.dim}</span>}
+            </p>
+            {cv.error && <p className="mt-0.5 text-[12.5px] text-[#ff9b73]">{cv.error}</p>}
+          </div>
+        );
+      case "handback":
+        return <HandBack line={handLine} onDone={() => act({ k: "handed" })} />;
+    }
+  };
+  /** Column 3 of the dock in check mode. */
+  const renderCheckControls = () => {
+    if (!cv) return null;
+    const voice = micShown && account !== null;
+    const typeBtn = <CheckPill label="Type" aria="Type instead" icon={<Keyboard size={14} aria-hidden />} onClick={() => act({ k: "type" })} />;
+    const skipBtn = (ring?: boolean) => (
+      <CheckPill label="Skip" aria="Skip this question" icon={<SkipForward size={14} aria-hidden />} onClick={() => act({ k: "skip" })} ring={ring} />
+    );
+    switch (cv.s) {
+      case "intro":
+        return (
+          <>
+            <button
+              type="button"
+              onClick={() => act({ k: "off" })}
+              className="hidden h-9 items-center rounded-full border border-[rgb(255_255_255/0.14)] px-3 text-[13px] font-medium text-[#e6e2d4] hover:bg-[rgb(255_255_255/0.08)] sm:inline-flex"
+            >
+              Turn off
+            </button>
+            <button type="button" onClick={() => act({ k: "okay" })} className={PRIMARY}>
+              Okay
+            </button>
+          </>
+        );
+      case "asking":
+        return (
+          <>
+            {typeBtn}
+            {skipBtn()}
+            {micShown &&
+              (cv.waiting ? (
+                <button type="button" onClick={answerNow} className={cn(PRIMARY, "ml-1 max-sm:px-3")}>
+                  <Mic size={15} aria-hidden /> <span className="max-sm:sr-only">Tap to answer</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={answerNow}
+                  aria-label="Answer now"
+                  title="Answer now"
+                  className="ml-1 grid size-10 shrink-0 place-items-center rounded-full border border-[rgb(255_255_255/0.2)] text-[#8f8b80] hover:text-white sm:size-12"
+                >
+                  <Mic size={17} aria-hidden />
+                </button>
+              ))}
+          </>
+        );
+      case "listening":
+      case "nudge":
+        return (
+          <>
+            {typeBtn}
+            {skipBtn(cv.s === "nudge")}
+            <button
+              type="button"
+              onClick={() => act({ k: "done" })}
+              aria-label="I'm done talking"
+              title="Done"
+              className="ml-1 grid size-10 shrink-0 place-items-center rounded-full bg-[#d6ff2e] text-[#0a0a08] shadow-[0_8px_20px_-8px_rgb(214_255_46/0.8)] sm:size-12"
+            >
+              <Square size={16} aria-hidden className="fill-current" />
+            </button>
+          </>
+        );
+      case "typing":
+        return (
+          <>
+            {voice && <CheckPill label="Speak" aria="Speak instead" icon={<Mic size={14} aria-hidden />} onClick={() => act({ k: "speak" })} />}
+            {skipBtn()}
+          </>
+        );
+      case "thinking":
+        return skipBtn();
+      case "result":
+        if (!cv.r.done)
+          return (
+            <>
+              {voice && typeBtn}
+              {skipBtn()}
+              <button type="button" onClick={voice ? answerNow : () => act({ k: "type" })} className={cn(PRIMARY, "ml-1 max-sm:px-3")}>
+                {voice ? <Mic size={15} aria-hidden /> : <Keyboard size={15} aria-hidden />}
+                <span className="max-sm:sr-only">Try once more</span>
+              </button>
+            </>
+          );
+        return (
+          <button type="button" onClick={() => act({ k: "continue" })} className={PRIMARY}>
+            Continue
+          </button>
+        );
+      default:
+        return null;
+    }
+  };
 
   return (
     <>
@@ -1914,6 +2920,20 @@ export function LessonTutor({
             The voice is resting. Captions keep going.
           </p>
         )}
+        {active && !practise && (
+          <CoachChip
+            show={coachChip != null && phase !== "checkpoint" && !gate}
+            onOpen={() => {
+              const t = chapters[coachChip ?? 0]?.title ?? "this";
+              setCoachChip(null);
+              clarify.ask(`Explain \u201c${t}\u201d another way, with a simple example.`);
+            }}
+            onDismiss={() => {
+              chipDismissed.current = true;
+              setCoachChip(null);
+            }}
+          />
+        )}
         <AnimatePresence mode="wait" initial={false}>
           {!active && launcherMode === "none" ? null : !active ? (
             <m.div
@@ -1984,6 +3004,13 @@ export function LessonTutor({
                             <span className={plan.voiceIn ? "max-sm:hidden" : undefined}>about </span>
                             {totalMin} min
                           </span>
+                          {liveChecks.length > 0 && (
+                            <span className="hidden items-center gap-1.5 sm:inline-flex">
+                              <span aria-hidden>·</span>
+                              <span aria-hidden className="size-[7px] rotate-45 rounded-[1.5px] bg-[var(--lv2-ember)]" />
+                              {liveChecks.length === 1 ? "1 check" : `${liveChecks.length} checks`}
+                            </span>
+                          )}
                           {plan.voiceIn ? (
                             <>
                               <span aria-hidden>·</span>
@@ -2083,6 +3110,7 @@ export function LessonTutor({
                     <p className="lv2-mono flex justify-between px-3 pb-1.5 pt-2 text-[11.5px] uppercase text-[#8f8b80]">
                       <span>
                         {chapters.length} chapters · about {totalMin} min
+                        {liveChecks.length > 0 && ` · ${liveChecks.length} ${liveChecks.length === 1 ? "check" : "checks"}`}
                       </span>
                       {voice && <span>{voice === "recorded" ? "Recorded voice" : voice === "captions" ? "Captions only" : "Browser voice"}</span>}
                     </p>
@@ -2117,6 +3145,7 @@ export function LessonTutor({
                           >
                             {c.title}
                           </span>
+                          {checkChapters.has(c.id) && <span className="lv2-mono shrink-0 text-[11px] uppercase text-[#d6ff2e]">◆ check</span>}
                           <span className="lv2-mono shrink-0 text-[12px] text-[#8f8b80]">
                             {c.count} pts · {c.min} min
                           </span>
@@ -2128,18 +3157,64 @@ export function LessonTutor({
                         Some lines aren&rsquo;t recorded yet; those use the browser voice.
                       </p>
                     )}
+                    {!practise && (
+                      <>
+                        <div aria-hidden className="mx-2 my-2 h-px bg-[rgb(255_255_255/0.08)]" />
+                        {checks.length > 0 && (
+                          <DockSegments
+                            group="checks"
+                            label="Ask me questions"
+                            value={freq}
+                            items={(["often", "sometimes", "off"] as const).map((v) => ({ v, label: FREQ_NAMES[v] }))}
+                            onChange={(v) => saveTutorPref(CHECKS_KEY, v)}
+                            help="Often: every check. Sometimes: the first one only."
+                          />
+                        )}
+                        <DockSegments
+                          group="style"
+                          label="Tutor style · replies only"
+                          value={tutorStyle as TutorStyle | "parent"}
+                          items={[
+                            ...(["teacher", "didi", "dost"] as const).map((v) => ({ v: v as TutorStyle | "parent", label: STYLE_NAMES[v] })),
+                            { v: "parent" as const, label: "Parent", disabled: true },
+                          ]}
+                          onChange={(v) => v !== "parent" && saveTutorPref(TUTOR_STYLE_KEY, v)}
+                          help="Papa / Mummy is coming soon. The lesson voice stays the same."
+                        />
+                      </>
+                    )}
                   </m.div>
                 )}
               </AnimatePresence>
 
               {/* Phone: a compact pill. Orb, chapter and controls on one row, then two lines of captions and the
                   progress, full width. Wider: orb | text | controls. */}
-              <Orb
-                size={64}
-                level={level}
-                mode={orbMode}
-                className="col-start-1 row-start-1 size-9! self-center sm:row-span-3 sm:size-16!"
-              />
+              {cv && (cv.s === "listening" || cv.s === "nudge") ? (
+                <MicLevelRing level={micLevel} active className="col-start-1 row-start-1 size-9 self-center sm:row-span-3 sm:size-16">
+                  <Orb size={64} level={level} mode="idle" className="size-9! sm:size-16!" />
+                </MicLevelRing>
+              ) : (
+                <Orb
+                  size={64}
+                  level={level}
+                  mode={orbMode}
+                  className="col-start-1 row-start-1 size-9! self-center sm:row-span-3 sm:size-16!"
+                />
+              )}
+              <p aria-live="polite" className="sr-only">
+                {ckAnnounce}
+              </p>
+              {ckHead ? (
+                <div className="col-start-2 row-start-1 flex min-w-0 items-center gap-2">
+                  <StateChip text={ckHead.chip[0]} tone={ckHead.chip[1]} />
+                  {ckHead.sub && (
+                    <span className={cn("lv2-mono min-w-0 truncate whitespace-nowrap text-[11.5px] uppercase text-[#8f8b80]", cv?.s !== "listening" && "max-sm:hidden")}>
+                      {ckHead.sub}
+                    </span>
+                  )}
+                  {ckHead.hint && <span className="lv2-mono ml-auto hidden shrink-0 whitespace-nowrap text-[11.5px] uppercase text-[#8f8b80] sm:inline">{ckHead.hint}</span>}
+                </div>
+              ) : (
               <div className="col-start-2 row-start-1 min-w-0 sm:flex sm:items-baseline sm:gap-2">
                 <span className="lv2-mono block shrink-0 whitespace-nowrap text-[11.5px] uppercase text-[#8f8b80]">
                   {plan.draft && (
@@ -2167,6 +3242,22 @@ export function LessonTutor({
                   )}
                 </span>
               </div>
+              )}
+              {cv && ck ? (
+                <div className="relative col-span-3 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2">
+                  <AnimatePresence mode="popLayout" initial={false}>
+                    <m.div
+                      key={cv.s === "result" ? `result-${cv.r.outcome}` : cv.s}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0, transition: { duration: 0.22, ease: CK_EASE } }}
+                      exit={{ opacity: 0, y: -4, transition: { duration: 0.14 } }}
+                      className="min-w-0"
+                    >
+                      {renderCheckBody()}
+                    </m.div>
+                  </AnimatePresence>
+                </div>
+              ) : (
               <div className="col-span-3 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2">
                 {/* Phones show the live captions two lines at a time; the window follows the spoken word (the effect
                     on `words` above). The closing line and the chapter card show in full. */}
@@ -2217,18 +3308,25 @@ export function LessonTutor({
                   )}
                 </div>
               </div>
+              )}
               {/* Progress, one segment per chapter, sized by its points. Click to jump. */}
+              {cv && (cv.s === "listening" || cv.s === "nudge") ? (
+                <div className="col-span-3 row-start-3 min-w-0 sm:col-span-1 sm:col-start-2">
+                  <ListenTimer secondsLeft={cv.s === "nudge" ? ANSWER_MAX_S : secondsLeft} total={ANSWER_MAX_S} />
+                </div>
+              ) : cv && cv.s !== "intro" && cv.s !== "asking" && cv.s !== "note" ? null : (
               <div className="col-span-3 row-start-3 min-w-0 sm:col-span-1 sm:col-start-2">
                 <div className="flex gap-1">
                   {chapters.map((c, ci) => {
                     const fill =
                       phase === "done" || ci < cur ? 1 : ci === cur ? ((step?.inChapter ?? 0) + stepFrac) / c.count : 0;
+                    const ckId = checkChapters.get(c.id);
                     return (
+                      <Fragment key={c.id}>
                       <button
-                        key={c.id}
                         type="button"
                         onClick={() => jumpTo(ci)}
-                        aria-label={`Go to chapter ${ci + 1}: ${c.title}`}
+                        aria-label={`Go to chapter ${ci + 1}: ${c.title}${ckId ? ", then a check" : ""}`}
                         title={`${ci + 1}. ${c.title}`}
                         className="group relative h-3 min-w-2 rounded-full"
                         style={{ flex: `${c.count} 1 0` }}
@@ -2243,11 +3341,23 @@ export function LessonTutor({
                           />
                         </span>
                       </button>
+                      {ckId && (
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "my-auto size-[7px] shrink-0 rotate-45 rounded-[1.5px]",
+                            askedIds.includes(ckId) ? "bg-[#d6ff2e]" : "border border-[#d6ff2e]",
+                          )}
+                        />
+                      )}
+                      </Fragment>
                     );
                   })}
                 </div>
               </div>
+              )}
               <div className="col-start-3 row-start-1 flex items-center gap-0.5 self-center sm:row-span-3 sm:gap-1">
+                {cv ? renderCheckControls() : (<>
                 {plan.voiceIn && (
                   <VoicePicker
                     voice={tutorVoice}
@@ -2296,6 +3406,7 @@ export function LessonTutor({
                 <DockButton label="Stop and clear" onClick={stop}>
                   <X size={16} />
                 </DockButton>
+                </>)}
               </div>
             </m.div>
           )}
@@ -2354,3 +3465,290 @@ function DockButton({
     </button>
   );
 }
+
+/* ── "Your turn" check: dock parts ──────────────────────────────────── */
+
+const CK_EASE = [0.2, 0.8, 0.2, 1] as const;
+const CK_EASE_IN_OUT = [0.65, 0, 0.35, 1] as const;
+const SPRING_UI = { type: "spring", stiffness: 340, damping: 30 } as const;
+const SPRING_POP = { type: "spring", stiffness: 520, damping: 22, mass: 0.7 } as const;
+
+/**
+ * The mic level ring round the orb while the learner answers. `level` (0..1, written by the mic) is read every frame
+ * into a MotionValue, so nothing re-renders per frame. Reduced motion: the ring stays still and shows loudness as opacity.
+ */
+function MicLevelRing({ level, active, className, children }: { level: React.RefObject<number>; active: boolean; className?: string; children: React.ReactNode }) {
+  const reduce = useReducedMotion();
+  const raw = useMotionValue(0);
+  const smooth = useSpring(raw, { stiffness: 420, damping: 28, mass: 0.6 });
+  useAnimationFrame(() => {
+    raw.set(active ? Math.min(1, (level.current ?? 0) * 1.8) : 0);
+  });
+  const scale = useTransform(smooth, [0, 1], [1, reduce ? 1 : 1.16]);
+  const haloScale = useTransform(smooth, [0, 1], [1, reduce ? 1 : 1.34]);
+  const haloOpacity = useTransform(smooth, [0, 1], [0, reduce ? 0 : 0.55]);
+  const ringOpacity = useTransform(smooth, [0, 1], [active ? 0.45 : 0.18, 1]);
+  return (
+    <span className={cn("relative inline-grid place-items-center", className)}>
+      <m.span aria-hidden className="pointer-events-none absolute -inset-[14%] rounded-full bg-[rgb(214_255_46/0.35)] blur-md" style={{ scale: haloScale, opacity: haloOpacity }} />
+      <span aria-hidden className="pointer-events-none absolute -inset-[14%] rounded-full border border-[rgb(255_255_255/0.12)]" />
+      <m.span aria-hidden className="pointer-events-none absolute -inset-[14%] rounded-full border-2 border-[#d6ff2e]" style={{ scale, opacity: ringOpacity }} />
+      {children}
+    </span>
+  );
+}
+
+/** "Checking your answer": the key points as empty pills, a light sweeping across them. They morph into the ticks. */
+function ThinkingPills({ points }: { points: { id: string; text: string }[] }) {
+  const reduce = useReducedMotion();
+  return (
+    <ul aria-hidden className="mt-1.5 flex flex-wrap gap-1.5">
+      {points.map((p, i) => (
+        <m.li
+          key={p.id}
+          layoutId={`cp-point-${p.id}`}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: reduce ? 0.6 : 1, y: 0 }}
+          transition={{ duration: 0.22, ease: CK_EASE, delay: i * 0.09 }}
+          className="relative isolate overflow-hidden rounded-full border border-[rgb(255_255_255/0.16)] px-2.5 py-1 text-[12.5px] text-[#8f8b80]"
+        >
+          {!reduce && (
+            <m.span
+              className="absolute inset-y-0 -left-1/2 -z-10 w-1/2 bg-[linear-gradient(90deg,transparent,rgb(214_255_46/0.28),transparent)]"
+              animate={{ x: ["0%", "400%"] }}
+              transition={{ duration: 0.9, ease: CK_EASE_IN_OUT, repeat: Infinity, repeatDelay: 0.25, delay: i * 0.18 }}
+            />
+          )}
+          <span className="block max-w-[22ch] truncate">{p.text}</span>
+        </m.li>
+      ))}
+    </ul>
+  );
+}
+
+/** The key points after scoring: covered ones fill volt with a drawn tick; the rest stay dashed. Never a cross. */
+function PointTicks({ points }: { points: { id: string; text: string; covered: boolean }[] }) {
+  return (
+    <ul aria-label="Key points" className="flex flex-wrap gap-1.5">
+      {points.map((p, i) => (
+        <m.li
+          key={p.id}
+          layoutId={`cp-point-${p.id}`}
+          initial={{ scale: 0.92 }}
+          animate={{ scale: 1 }}
+          transition={{ ...SPRING_POP, delay: i * 0.12 }}
+          className={cn(
+            "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12.5px] font-medium transition-colors duration-200",
+            p.covered ? "border-[#d6ff2e] bg-[#d6ff2e] text-[#0a0a08]" : "border-dashed border-[rgb(255_255_255/0.28)] text-[#c6c2b4]",
+          )}
+          style={{ transitionDelay: `${i * 120}ms` }}
+        >
+          <svg aria-hidden viewBox="0 0 12 12" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round">
+            {p.covered ? (
+              <m.path d="M2 6.4 4.8 9 10 3.2" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.26, ease: CK_EASE, delay: 0.08 + i * 0.12 }} />
+            ) : (
+              <path d="M3 6h6" />
+            )}
+          </svg>
+          <span className="max-w-[24ch] truncate">{p.text}</span>
+          <span className="sr-only">{p.covered ? ", covered" : ", not yet"}</span>
+        </m.li>
+      ))}
+    </ul>
+  );
+}
+
+/** Back to the lesson after a check: the line fades in, a volt sweep crosses, then `onDone` (1.2 s; 600 ms reduced). */
+function HandBack({ line, onDone }: { line: string; onDone: () => void }) {
+  const [scope, animate] = useAnimate();
+  const reduce = useReducedMotion();
+  const done = useRef(onDone);
+  useEffect(() => {
+    done.current = onDone;
+  });
+  useEffect(() => {
+    let cancelled = false;
+    const go = async () => {
+      if (reduce) {
+        await animate("[data-line]", { opacity: [0, 1] }, { duration: 0.2 });
+        await sleep(400);
+      } else {
+        await animate([
+          ["[data-line]", { opacity: [0, 1], y: [6, 0] }, { duration: 0.3, ease: CK_EASE, at: 0.12 }],
+          ["[data-sweep]", { scaleX: [0, 1] }, { duration: 0.66, ease: CK_EASE_IN_OUT, at: 0.2 }],
+          ["[data-sweep]", { opacity: [1, 0] }, { duration: 0.34, ease: "linear", at: 0.86 }],
+        ]);
+      }
+      if (!cancelled) done.current();
+    };
+    void go();
+    return () => {
+      cancelled = true;
+    };
+  }, [animate, reduce]);
+  return (
+    <div ref={scope} className="min-w-0">
+      <p data-line role="status" className="text-[16.5px] font-semibold leading-snug tracking-[-0.01em] text-[#f3f0e4] opacity-0">
+        {line}
+      </p>
+      <div aria-hidden className="mt-2 h-1 overflow-hidden rounded-full bg-[rgb(255_255_255/0.12)]">
+        <span data-sweep className="block h-full origin-left scale-x-0 rounded-full bg-[#d6ff2e]" />
+      </div>
+    </div>
+  );
+}
+
+/** The answer's time left, as a bar that empties; ember in the last 10 s. */
+function ListenTimer({ secondsLeft, total }: { secondsLeft: number; total: number }) {
+  const frac = Math.max(0, secondsLeft / total);
+  return (
+    <div aria-hidden className="h-1 overflow-hidden rounded-full bg-[rgb(255_255_255/0.12)]">
+      <m.span
+        className={cn("block h-full origin-left rounded-full", secondsLeft <= 10 ? "bg-[#ff4410]" : "bg-[#d6ff2e]")}
+        initial={false}
+        animate={{ scaleX: frac }}
+        transition={{ duration: 1, ease: "linear" }}
+      />
+    </div>
+  );
+}
+
+/** "Stuck? I can explain this another way." above the dock. A polite live region; it never takes focus. */
+function CoachChip({ show, onOpen, onDismiss }: { show: boolean; onOpen: () => void; onDismiss: () => void }) {
+  const reduce = useReducedMotion();
+  return (
+    <div aria-live="polite" className="pointer-events-none flex w-full max-w-[740px] justify-center">
+      <AnimatePresence>
+        {show && (
+          <m.div
+            key="coach-chip"
+            initial={reduce ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1, transition: { ...SPRING_UI, delay: 0.4 } }}
+            exit={{ opacity: 0, y: reduce ? 0 : 8, transition: { duration: 0.16, ease: CK_EASE } }}
+            className="pointer-events-auto mb-2 flex max-w-full items-center gap-2 rounded-[18px] border border-[rgb(255_255_255/0.08)] bg-[rgb(10_10_8/0.92)] p-1.5 text-[#f3f0e4] shadow-[0_16px_40px_-20px_rgba(0,0,0,0.7)] backdrop-blur-xl"
+          >
+            <m.span
+              aria-hidden
+              initial={{ rotate: reduce ? 0 : -12 }}
+              animate={{ rotate: 0, transition: { delay: 0.7, ...SPRING_POP } }}
+              className="grid size-8 shrink-0 place-items-center rounded-full bg-[#ff4410] text-white"
+            >
+              <svg viewBox="0 0 24 24" className="size-4" fill="currentColor">
+                <path d="M12 2l1.8 5.6L19.5 9l-5.7 1.5L12 16l-1.8-5.5L4.5 9l5.7-1.4z" />
+              </svg>
+            </m.span>
+            <span className="min-w-0 px-1 text-[14px] leading-tight">Stuck? I can explain this another way.</span>
+            <button type="button" onClick={onOpen} className="h-8 shrink-0 rounded-full bg-[#d6ff2e] px-3 text-[13px] font-semibold text-[#0a0a08] hover:bg-white">
+              Explain again
+            </button>
+            <button
+              type="button"
+              onClick={onDismiss}
+              aria-label="Dismiss. Don't offer again in this lesson."
+              className="grid size-8 shrink-0 place-items-center rounded-full text-[#8f8b80] hover:bg-[rgb(255_255_255/0.08)] hover:text-white"
+            >
+              <X size={16} aria-hidden />
+            </button>
+          </m.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** The state chip at the start of the dock's first row in check mode. */
+const CHIP_TONE = {
+  volt: "bg-[#d6ff2e] text-[#0a0a08]",
+  dim: "bg-[rgb(255_255_255/0.1)] text-[#d6ff2e]",
+  lilac: "bg-[#ffc2de] text-[#0a0a08]",
+  peach: "bg-[#ffc4ad] text-[#0a0a08]",
+  grey: "bg-[rgb(255_255_255/0.1)] text-[#c6c2b4]",
+} as const;
+function StateChip({ text, tone }: { text: string; tone: keyof typeof CHIP_TONE }) {
+  return (
+    <m.span
+      key={text}
+      initial={{ opacity: 0, scale: 0.9 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={SPRING_POP}
+      className={cn("lv2-mono shrink-0 whitespace-nowrap rounded-[6px] px-1.5 py-[2px] text-[10.5px] uppercase", CHIP_TONE[tone])}
+    >
+      {text}
+    </m.span>
+  );
+}
+
+/** A labelled dock action: a pill on wider screens, an icon button on phones. */
+function CheckPill({ label, icon, onClick, aria, ring }: { label: string; icon: React.ReactNode; onClick: () => void; aria?: string; ring?: boolean }) {
+  return (
+    <>
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={aria}
+        className={cn(
+          "hidden h-9 items-center gap-1.5 rounded-full border border-[rgb(255_255_255/0.14)] px-3 text-[13px] font-medium text-[#e6e2d4] transition-shadow duration-500 hover:bg-[rgb(255_255_255/0.08)] sm:inline-flex",
+          ring && "ring-2 ring-[#d6ff2e]/60",
+        )}
+      >
+        {icon}
+        {label}
+      </button>
+      <DockButton label={aria ?? label} onClick={onClick} className={cn("sm:hidden", ring && "ring-2 ring-[#d6ff2e]/60")}>
+        {icon}
+      </DockButton>
+    </>
+  );
+}
+
+const PRIMARY = "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#d6ff2e] px-4 text-[14px] font-semibold text-[#0a0a08] hover:bg-white";
+
+/** A segmented choice in the dock menu (Ask me questions, Tutor style). The lit pill slides between items. */
+function DockSegments<T extends string>({
+  group,
+  label,
+  value,
+  items,
+  onChange,
+  help,
+}: {
+  group: string;
+  label: string;
+  value: T;
+  items: { v: T; label: string; disabled?: boolean }[];
+  onChange: (v: T) => void;
+  help: string;
+}) {
+  return (
+    <div role="group" aria-label={label} className="px-3 pb-1 pt-2">
+      <p className="lv2-mono text-[11px] uppercase text-[#8f8b80]">{label}</p>
+      <div className="mt-1.5 grid gap-1 rounded-[14px] bg-[rgb(255_255_255/0.06)] p-1" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
+        {items.map((it) => {
+          const on = it.v === value && !it.disabled;
+          return (
+            <button
+              key={it.v}
+              type="button"
+              role="menuitemradio"
+              aria-checked={on}
+              aria-disabled={it.disabled || undefined}
+              onClick={() => !it.disabled && onChange(it.v)}
+              className={cn(
+                "relative h-9 rounded-[10px] text-[13px] font-medium transition-colors",
+                it.disabled ? "cursor-not-allowed text-[#5f5c55]" : on ? "text-[#0a0a08]" : "text-[#d8d4c6] hover:bg-[rgb(255_255_255/0.06)]",
+              )}
+            >
+              {on && <m.span layoutId={`dock-seg-${group}`} transition={{ duration: 0.2, ease: CK_EASE }} className="absolute inset-0 rounded-[10px] bg-[#d6ff2e]" />}
+              <span className="relative">{it.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[12px] leading-snug text-[#8f8b80]">{help}</p>
+    </div>
+  );
+}
+
+const Kbd = ({ children }: { children: React.ReactNode }) => (
+  <kbd className="lv2-mono rounded border border-[rgb(255_255_255/0.18)] px-1 text-[10px]">{children}</kbd>
+);

@@ -547,3 +547,19 @@ describe('translation on Sarvam 105B', () => {
         expect(urls).toEqual(['https://api.sarvam.ai/translate']);
     });
 });
+
+import { sttFields, sttKeyterms } from './sarvam';
+describe('Saaras options', () => {
+    it('codemix mode and keyterms as one JSON field; unknown languages detect', () => {
+        expect(sttFields({ language: 'hi-IN', mode: 'codemix', keyterms: ['queue', 'Queue', ' New  Delhi ', 'x'.repeat(65), ''] })).toEqual({
+            model: 'saaras:v4',
+            mode: 'codemix',
+            language_code: 'hi-IN',
+            keyterms: '["queue","New Delhi"]',
+        });
+        expect(sttFields({ language: 'auto' })).toEqual({ model: 'saaras:v4', mode: 'transcribe', language_code: 'unknown' });
+    });
+    it('at most 50 keyterms', () => {
+        expect(sttKeyterms(Array.from({ length: 60 }, (_, i) => `t${i}`))).toHaveLength(50);
+    });
+});

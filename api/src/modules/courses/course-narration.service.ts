@@ -118,6 +118,8 @@ export class CourseNarrationService {
                     ...(s.boardSay && s.visual !== 'keep' ? { boardAudio: src(s.boardSay), boardAudioIn: src(s.boardSay) } : {}),
                 })),
             })),
+            // "Your turn" questions are voiced like narration (planLines kind 'check').
+            ...(plan.explainChecks?.length ? { explainChecks: plan.explainChecks.map((c) => ({ ...c, audio: src(c.question) })) } : {}),
         };
     }
 

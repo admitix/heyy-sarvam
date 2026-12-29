@@ -4,12 +4,13 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { AnimatePresence, m } from "motion/react";
-import { ArrowLeft, ArrowRight, CalendarClock, Check, ChevronRight, Clock, CornerDownLeft, Flag, Loader2, PenLine, Play, RotateCcw, Scissors, Sparkles, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarClock, Check, ChevronRight, Clock, CornerDownLeft, Flag, HeartHandshake, House, Loader2, PenLine, Play, Presentation, RotateCcw, Scissors, Smile, Sparkles, Volume2, VolumeX, X } from "lucide-react";
 import { useCoachUser } from "@/lib/session";
 import { LANGUAGES } from "@/lib/lang";
 import type { CheckQuestion, CheckResult, CutPreview, GoalAnswers, GoalProfile, Journey, Plan } from "@/lib/courses/types";
 import { cn } from "@/lib/utils";
 import { Orb } from "@/components/v2/learn/tutor/orb";
+import { STYLES, TUTOR_STYLE_KEY, readTutorStyle, saveTutorPref, type TutorStyle } from "@/lib/v2/learn/tutor-voice";
 import { GoalApiError, journeyCall } from "./journey";
 
 /* ── The questions ──────────────────────────────────────────────────── */
@@ -44,6 +45,7 @@ type Step =
   | { k: "q"; i: number }
   | { k: "busy"; label: string }
   | { k: "heard"; profile: GoalProfile }
+  | { k: "style"; profile: GoalProfile }
   | { k: "check"; i: number }
   | { k: "scored"; result: CheckResult }
   | { k: "plan" }
@@ -261,6 +263,8 @@ export function GoalFlow({
           ? "Working"
           : step.k === "heard"
             ? "Here's what I heard"
+            : step.k === "style"
+              ? "Tutor style"
             : step.k === "scored"
               ? "Quiz result"
               : step.k === "plan"
@@ -353,7 +357,8 @@ export function GoalFlow({
               />
             )}
             {step.k === "busy" && <Busy label={step.label} />}
-            {step.k === "heard" && <Heard profile={step.profile} lang={lang} onBack={() => setStep({ k: "q", i: QUESTIONS - 1 })} onConfirm={(p) => void save(p)} />}
+            {step.k === "heard" && <Heard profile={step.profile} lang={lang} onBack={() => setStep({ k: "q", i: QUESTIONS - 1 })} onConfirm={(p) => setStep({ k: "style", profile: p })} />}
+            {step.k === "style" && <StyleStep onBack={() => setStep({ k: "heard", profile: step.profile })} onNext={() => void save(step.profile)} />}
             {step.k === "check" && questions[step.i] && (
               <CheckStep
                 q={questions[step.i]}
@@ -500,6 +505,152 @@ function Nav({ onBack, next, canNext, nextLabel = "Next" }: { onBack?: () => voi
         or press Enter <CornerDownLeft aria-hidden size={12} />
       </span>
     </div>
+  );
+}
+
+/* ── "How should your tutor talk?" ──────────────────────────────────── */
+
+const S_EASE = [0.2, 0.8, 0.2, 1] as const;
+const S_POP = { type: "spring", stiffness: 520, damping: 22, mass: 0.7 } as const;
+const STYLE_META: Record<TutorStyle | "parent", { name: string; line: string; sample: string; tile: string; Icon: typeof Smile }> = {
+  teacher: { name: "Teacher", line: "Clear, calm, one step at a time.", sample: "Pehle definition samjhte hain, phir ek example.", tile: "bg-[var(--lv2-peach)]", Icon: Presentation },
+  didi: { name: "Didi", line: "Warm elder sister. Everyday examples.", sample: "Dekha? Tumhe aata tha. Ab ghar ka ek example lete hain.", tile: "bg-[var(--lv2-lilac)]", Icon: HeartHandshake },
+  dost: { name: "Dost", line: "Casual friend. Keeps you going.", sample: "Scene simple hai. Apne words mein ek baar bol de?", tile: "bg-[var(--lv2-volt)]", Icon: Smile },
+  parent: { name: "Papa / Mummy", line: "Patient, proud, a little strict.", sample: "", tile: "bg-[var(--lv2-paper-2)]", Icon: House },
+};
+
+/** One style as a radio. Selected: volt, lifted, the tile tilts and a check badge pops in. The parent card is disabled. */
+function StyleCard({
+  style,
+  checked,
+  disabled,
+  onSelect,
+  tabIndex,
+  cardRef,
+}: {
+  style: TutorStyle | "parent";
+  checked: boolean;
+  disabled?: boolean;
+  onSelect?: () => void;
+  tabIndex?: number;
+  cardRef?: (el: HTMLButtonElement | null) => void;
+}) {
+  const s = STYLE_META[style];
+  const Icon = s.Icon;
+  return (
+    <m.button
+      ref={cardRef}
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      aria-disabled={disabled || undefined}
+      aria-label={disabled ? `${s.name}, coming soon, unavailable` : `${s.name}. ${s.line} ${s.sample}`}
+      tabIndex={disabled ? -1 : tabIndex}
+      data-autofocus={checked ? "" : undefined}
+      onClick={disabled ? undefined : onSelect}
+      animate={disabled ? undefined : { y: checked ? -2 : 0, boxShadow: checked ? "0 6px 0 var(--lv2-ink)" : "0 4px 0 var(--lv2-ink)" }}
+      whileTap={disabled ? undefined : { y: 2, boxShadow: "0 1px 0 var(--lv2-ink)" }}
+      transition={{ duration: 0.2, ease: S_EASE }}
+      className={cn(
+        "relative flex w-full flex-col gap-3 rounded-[20px] border-2 p-4 text-left transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lv2-ink)] sm:p-5",
+        disabled
+          ? "cursor-not-allowed border-dashed border-[var(--lv2-line-strong)] bg-transparent text-[var(--lv2-muted)]"
+          : checked
+            ? "border-[var(--lv2-ink)] bg-[var(--lv2-volt)] text-[#0a0a08]"
+            : "border-[var(--lv2-ink)] bg-[var(--lv2-card)] text-[var(--lv2-ink)] hover:bg-[var(--lv2-paper-2)]",
+      )}
+    >
+      <span className="flex items-center gap-3">
+        <m.span
+          aria-hidden
+          animate={checked ? { rotate: [0, -6, 0] } : { rotate: 0 }}
+          transition={S_POP}
+          className={cn(
+            "grid size-12 shrink-0 place-items-center rounded-[14px] border-2 border-[var(--lv2-ink)] text-[#0a0a08]",
+            s.tile,
+            disabled && "border-[var(--lv2-line-strong)] text-[var(--lv2-muted)]",
+          )}
+        >
+          <Icon size={22} strokeWidth={2.2} />
+        </m.span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[18px] font-semibold leading-tight">{s.name}</span>
+          <span className={cn("block text-[13.5px] leading-snug", checked ? "text-[#0a0a08]/75" : "text-[var(--lv2-muted)]")}>{s.line}</span>
+        </span>
+        {disabled && <span className="lv2-mono shrink-0 rounded-md bg-[var(--lv2-lilac)] px-1.5 py-0.5 text-[10px] uppercase text-[#0a0a08]">Coming soon</span>}
+        <AnimatePresence>
+          {checked && (
+            <m.span
+              key="tick"
+              aria-hidden
+              initial={{ scale: 0.4, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.6, opacity: 0, transition: { duration: 0.12 } }}
+              transition={S_POP}
+              className="grid size-7 shrink-0 place-items-center rounded-full bg-[#0a0a08] text-[#d6ff2e]"
+            >
+              <Check size={15} strokeWidth={3} />
+            </m.span>
+          )}
+        </AnimatePresence>
+      </span>
+      {s.sample ? (
+        <span className={cn("lv2-serif block text-[19px] leading-snug", checked ? "text-[#0a0a08]" : "text-[var(--lv2-ink-2)]")}>&ldquo;{s.sample}&rdquo;</span>
+      ) : (
+        <span className="block text-[14px]">We are still writing this one.</span>
+      )}
+    </m.button>
+  );
+}
+
+/** The goal-flow step after "Here's what I heard". Saved in this browser only (heyy-tutor-style), not in the goal. */
+function StyleStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
+  const [pick, setPick] = useState<TutorStyle>(() => readTutorStyle());
+  const cards = useRef(new Map<TutorStyle, HTMLButtonElement>());
+  const next = () => {
+    saveTutorPref(TUTOR_STYLE_KEY, pick);
+    onNext();
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    const order = STYLES;
+    const i = order.indexOf(pick);
+    let n = -1;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") n = (i + 1) % order.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") n = (i - 1 + order.length) % order.length;
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      return next();
+    }
+    if (n < 0) return;
+    e.preventDefault();
+    setPick(order[n]);
+    cards.current.get(order[n])?.focus();
+  };
+  return (
+    <Frame
+      kicker="One more thing"
+      title="How should your tutor talk?"
+      help="This changes how the tutor replies to you. The lesson voice stays the same."
+      aside="Change it any time from the lesson menu."
+      foot={<Nav onBack={onBack} next={next} canNext />}
+    >
+      <div role="radiogroup" aria-label="Tutor style" onKeyDown={onKey} className="grid gap-3 sm:grid-cols-2">
+        {STYLES.map((st) => (
+          <StyleCard
+            key={st}
+            style={st}
+            checked={pick === st}
+            tabIndex={pick === st ? 0 : -1}
+            onSelect={() => setPick(st)}
+            cardRef={(el) => {
+              if (el) cards.current.set(st, el);
+              else cards.current.delete(st);
+            }}
+          />
+        ))}
+        <StyleCard style="parent" checked={false} disabled />
+      </div>
+    </Frame>
   );
 }
 

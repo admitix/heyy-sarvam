@@ -7,10 +7,17 @@
  * and the rupee budget, and builds the agent's variables from the stored lesson. The Web SDK runs with an empty key and
  * `baseUrl` pointed at the API, which fetches the signed WebSocket URL with the server's key. The SDK is loaded only
  * when the learner presses the button. Hidden when the feature is off for this learner.
+ *
+ * `variant="inline"`: "Talk it through · 2 min call", a pill on a week's checkpoint node in the course map (the call
+ * is about that week's last lesson). Shown only to signed-in learners with the feature on.
+ *
+ * The call dialog is portalled to document.body, so it sits above the page (the map's pill wrappers disable pointer
+ * events and make their own stacking context) and above the ContinueBar (z-60). Escape ends a live call, then closes.
  */
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Mic, PhoneOff, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Mic, Phone, PhoneOff, X } from "lucide-react";
 import { PUBLIC_API } from "@/lib/api-base";
 import { SESSION_HEADER, coachFetch } from "@/lib/session";
 import { controlTutor } from "@/lib/v2/learn/tutor-control";
@@ -40,9 +47,34 @@ function micMessage(err: unknown) {
   return null;
 }
 
+/** One status request shared by every ExplainBack on the page (the map mounts one per checkpoint), for 30 s. */
+let statusReq: { at: number; p: Promise<Status | null> } | null = null;
+function loadStatus(): Promise<Status | null> {
+  if (!statusReq || Date.now() - statusReq.at > 30_000)
+    statusReq = {
+      at: Date.now(),
+      p: coachFetch(`${BASE}/status`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => (j?.data as Status | undefined) ?? null)
+        .catch(() => null),
+    };
+  return statusReq.p;
+}
+
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.max(0, s % 60)).padStart(2, "0")}`;
 
-export function ExplainBack({ lessonKey, lang }: { lessonKey: string; lang: string }) {
+export function ExplainBack({
+  lessonKey,
+  lang,
+  variant = "floating",
+  week,
+}: {
+  lessonKey: string;
+  lang: string;
+  variant?: "floating" | "inline";
+  /** The week the inline pill belongs to, for its label. */
+  week?: number;
+}) {
   const pathname = usePathname();
   const [status, setStatus] = useState<Status | null>(null);
   const [open, setOpen] = useState(false);
@@ -55,13 +87,14 @@ export function ExplainBack({ lessonKey, lang }: { lessonKey: string; lang: stri
   const session = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
+  const dialog = useRef<HTMLDivElement | null>(null);
+  const closeBtn = useRef<HTMLButtonElement | null>(null);
+  /** What had focus before the dialog opened; it gets focus back on close. */
+  const opener = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     let live = true;
-    coachFetch(`${BASE}/status`, { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => live && j?.data && setStatus(j.data as Status))
-      .catch(() => undefined);
+    void loadStatus().then((s) => live && s && setStatus(s));
     return () => {
       live = false;
     };
@@ -108,6 +141,7 @@ export function ExplainBack({ lessonKey, lang }: { lessonKey: string; lang: stri
       window.location.href = `/login?redirect=${encodeURIComponent(pathname || "/")}`;
       return;
     }
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setOpen(true);
     setError(null);
     setLines([]);
@@ -193,18 +227,65 @@ export function ExplainBack({ lessonKey, lang }: { lessonKey: string; lang: stri
     }
   };
 
-  const close = () => {
+  const close = useCallback(() => {
     void finish();
     setOpen(false);
     setPhase("idle");
     controlTutor("resume");
-  };
+    const back = opener.current;
+    opener.current = null;
+    // The pill is unmounted while the dialog is open; focus it once it is back.
+    setTimeout(() => (back?.isConnected ? back.focus() : undefined), 0);
+  }, [finish]);
 
-  if (!status?.enabled) return null;
+  const busyNow = phase === "starting" || phase === "connecting" || phase === "live";
+  // Focus moves into the dialog; Escape ends a running call first, then closes; Tab stays inside.
+  useEffect(() => {
+    if (!open) return;
+    closeBtn.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (busyNow) void finish();
+        else close();
+        return;
+      }
+      if (e.key !== "Tab" || !dialog.current) return;
+      const items = Array.from(dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])"));
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, busyNow, finish, close]);
+
+  if (!status?.enabled || (variant === "inline" && !status.signedIn)) return null;
   const busy = phase === "starting" || phase === "connecting" || phase === "live";
   return (
     <>
-      {!open && (
+      {!open && variant === "inline" && (
+        <button
+          type="button"
+          onClick={() => void start()}
+          aria-label={`Talk it through: a 2-minute voice call about week ${week ?? ""}`.trim()}
+          className="pointer-events-auto inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] pl-1 pr-3 text-[13px] font-semibold text-[var(--lv2-ink)] shadow-[0_3px_0_var(--lv2-ink)] transition active:translate-y-[2px] active:shadow-none"
+        >
+          <span aria-hidden className="grid size-6 place-items-center rounded-full bg-[var(--lv2-chip)] text-[var(--lv2-volt)]">
+            <Phone size={12} />
+          </span>
+          Talk it through · 2 min<span className="max-sm:hidden">&nbsp;call</span>
+        </button>
+      )}
+      {!open && variant === "floating" && (
         <button
           type="button"
           onClick={() => void start()}
@@ -215,8 +296,19 @@ export function ExplainBack({ lessonKey, lang }: { lessonKey: string; lang: stri
           Explain it back (call)
         </button>
       )}
-      {open && (
-        <div className="lv2 fixed inset-0 z-[88] flex items-end justify-center bg-[rgba(5,6,5,0.6)] p-0 sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-label="Explain it back call">
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+        <div
+          ref={dialog}
+          className="lv2 pointer-events-auto fixed inset-0 z-[120] flex items-end justify-center bg-[rgba(5,6,5,0.6)] p-0 sm:items-center sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Explain it back call"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busy) close();
+          }}
+        >
           <div className="flex max-h-[85vh] w-full max-w-[520px] flex-col rounded-t-2xl border border-[#2a2a24] bg-[#11110e] text-[#ecebe4] shadow-2xl sm:rounded-2xl">
             <div className="flex items-center justify-between border-b border-[#2a2a24] px-5 py-3.5">
               <div>
@@ -235,7 +327,7 @@ export function ExplainBack({ lessonKey, lang }: { lessonKey: string; lang: stri
                     {clock(Math.max(0, left))}
                   </span>
                 )}
-                <button type="button" onClick={close} aria-label="Close" className="rounded-full p-1.5 text-[#8f8b80] hover:text-[#ecebe4]">
+                <button ref={closeBtn} type="button" onClick={close} aria-label="Close" className="rounded-full p-1.5 text-[#8f8b80] hover:text-[#ecebe4]">
                   <X size={16} />
                 </button>
               </div>
@@ -275,8 +367,9 @@ export function ExplainBack({ lessonKey, lang }: { lessonKey: string; lang: stri
               )}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </>
   );
 }

@@ -65,9 +65,15 @@ export class CustomExceptionFilter implements ExceptionFilter {
         else if (status >= 500) errorLog.error(`${request.method} ${request.path} ${status}`, { stack: exception.stack });
         else if (status !== 404) errorLog.warn(`${request.method} ${request.path} ${status}`, { message });
 
-        response
-            .status(status)
-            .json({ error: true, statusCode: status, messageCode: HttpStatus[status] || 'DEFAULT', message });
+        // A route's own refusal code (e.g. "signin", "budget") is kept: the site decides what to show by it.
+        const code = typeof body === 'object' && body && typeof (body as { code?: unknown }).code === 'string' ? (body as { code: string }).code : null;
+        response.status(status).json({
+            error: true,
+            statusCode: status,
+            messageCode: HttpStatus[status] || 'DEFAULT',
+            message,
+            ...(code && /^[a-z_]{1,32}$/.test(code) ? { code } : {}),
+        });
     }
 }
 

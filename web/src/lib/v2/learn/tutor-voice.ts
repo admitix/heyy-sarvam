@@ -53,3 +53,44 @@ export function useTutorVoice(fallback: TutorVoice): TutorVoice {
   const saved = useSyncExternalStore(subscribe, readTutorVoice, () => null);
   return saved ?? fallback;
 }
+
+/*
+ * Two more tutor preferences, kept in this browser only (not lv2-*, so not synced):
+ *   heyy-tutor-style   how the tutor talks in live replies ("Your turn" checks): teacher | didi | dost
+ *   heyy-checkpoints   how often the tutor asks "Your turn" checks: often (all) | sometimes (the first) | off
+ */
+export type TutorStyle = "teacher" | "didi" | "dost";
+export type CheckFrequency = "often" | "sometimes" | "off";
+export const TUTOR_STYLE_KEY = "heyy-tutor-style";
+export const CHECKS_KEY = "heyy-checkpoints";
+const PREF_EVENT = "heyy-tutor-pref";
+const readPref = <T extends string>(key: string, ok: readonly T[]): T | null => {
+  try {
+    const v = localStorage.getItem(key);
+    return v && (ok as readonly string[]).includes(v) ? (v as T) : null;
+  } catch {
+    return null;
+  }
+};
+export const STYLES = ["teacher", "didi", "dost"] as const;
+export const FREQUENCIES = ["often", "sometimes", "off"] as const;
+export const readTutorStyle = (): TutorStyle => readPref(TUTOR_STYLE_KEY, STYLES) ?? "teacher";
+export const readCheckFrequency = (): CheckFrequency => readPref(CHECKS_KEY, FREQUENCIES) ?? "often";
+export function saveTutorPref(key: typeof TUTOR_STYLE_KEY | typeof CHECKS_KEY, v: string) {
+  try {
+    localStorage.setItem(key, v);
+  } catch {
+    // Storage unavailable: the choice lasts for this page only.
+  }
+  window.dispatchEvent(new Event(PREF_EVENT));
+}
+const subscribePref = (cb: () => void) => {
+  window.addEventListener(PREF_EVENT, cb);
+  window.addEventListener("storage", cb);
+  return () => {
+    window.removeEventListener(PREF_EVENT, cb);
+    window.removeEventListener("storage", cb);
+  };
+};
+export const useTutorStyle = () => useSyncExternalStore(subscribePref, readTutorStyle, () => "teacher" as TutorStyle);
+export const useCheckFrequency = () => useSyncExternalStore(subscribePref, readCheckFrequency, () => "often" as CheckFrequency);

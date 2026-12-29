@@ -123,8 +123,11 @@ function PlanLine() {
   );
 }
 
-/** Why a signed-out visitor is asked for an account: the tutor's voice, Hey Coach (Ask or the mic), or a used-up allowance. */
-export type AccountGateReason = "voice" | "ask" | "coach" | "allowance";
+/**
+ * Why a signed-out visitor is asked for an account: the tutor's voice, Hey Coach (Ask or the mic), answering a
+ * "Your turn" check out loud, or a used-up allowance.
+ */
+export type AccountGateReason = "voice" | "ask" | "coach" | "explain" | "allowance";
 
 const GATE_COPY: Record<AccountGateReason, { title: string; body: string; small?: string; later?: string }> = {
   voice: {
@@ -144,6 +147,12 @@ const GATE_COPY: Record<AccountGateReason, { title: string; body: string; small?
     body: "Hey Coach answers your doubts out loud. It needs a free account.",
     small: "Your place in the lesson is saved.",
     later: "Not now",
+  },
+  explain: {
+    title: "Sign in to answer out loud",
+    body: "Speaking your answer needs a free account. Typing works without one.",
+    small: "Your place in the lesson is saved.",
+    later: "Type my answer instead",
   },
   allowance: { title: "That's today's allowance", body: "" },
 };

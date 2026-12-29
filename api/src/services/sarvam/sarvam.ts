@@ -451,11 +451,52 @@ function audioForm(audio: Buffer, mimeType: string, fields: Record<string, strin
 /** Rough length of a recording from its size (about 4 KB a second for browser Opus and Bulbul MP3). */
 export const audioSeconds = (audio: Buffer) => Math.max(1, Math.round(audio.length / 4000));
 
-/** A spoken question. `language` 'unknown' lets Saaras detect it; the detected code comes back with the text. */
-export async function transcribe(
-    audio: Buffer,
-    o: { mimeType?: string; language?: string; signal?: AbortSignal; feature: Feature; seconds?: number },
-): Promise<{ text: string; language: string | null; confidence: number }> {
+/**
+ * How Saaras writes what it hears: 'transcribe' (default) writes everything in the language's script; 'codemix' keeps
+ * English words in Latin letters ("photosynthesis में पौधे"), the way learners mix them.
+ */
+export type SttMode = 'transcribe' | 'codemix';
+export type TranscribeOpts = {
+    mimeType?: string;
+    language?: string;
+    signal?: AbortSignal;
+    feature: Feature;
+    seconds?: number;
+    mode?: SttMode;
+    /** Terms to bias recognition towards (Saaras v4 keyterms: at most 50, each at most 64 characters). */
+    keyterms?: string[];
+};
+
+/** Keyterms as Saaras takes them: trimmed, distinct, at most 50 of at most 64 characters each. */
+export function sttKeyterms(terms: readonly unknown[] | undefined): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const t of terms ?? []) {
+        const v = typeof t === 'string' ? t.replace(/\s+/g, ' ').trim() : '';
+        if (!v || v.length > 64 || seen.has(v.toLowerCase())) continue;
+        seen.add(v.toLowerCase());
+        out.push(v);
+        if (out.length === 50) break;
+    }
+    return out;
+}
+
+/** The form fields of a Saaras request (the file aside). Any `language` that is not one of ours is 'unknown' (detect). */
+export function sttFields(o: Pick<TranscribeOpts, 'language' | 'mode' | 'keyterms'>): Record<string, string> {
+    const keyterms = sttKeyterms(o.keyterms);
+    return {
+        model: STT_MODEL(),
+        mode: o.mode === 'codemix' ? 'codemix' : 'transcribe',
+        language_code: o.language && isLanguage(o.language) ? o.language : 'unknown',
+        ...(keyterms.length ? { keyterms: JSON.stringify(keyterms) } : {}),
+    };
+}
+
+/**
+ * A spoken question or answer. `language` 'unknown' (or 'auto') lets Saaras detect it; the detected code comes back
+ * with the text. `mode` and `keyterms` are Saaras options; the fallback provider ignores them.
+ */
+export async function transcribe(audio: Buffer, o: TranscribeOpts): Promise<{ text: string; language: string | null; confidence: number }> {
     return routed(
         'transcribe',
         () => sarvamTranscribe(audio, o),
@@ -473,17 +514,10 @@ export async function transcribe(
     );
 }
 
-async function sarvamTranscribe(
-    audio: Buffer,
-    o: { mimeType?: string; language?: string; signal?: AbortSignal; feature: Feature; seconds?: number },
-): Promise<{ text: string; language: string | null; confidence: number }> {
+async function sarvamTranscribe(audio: Buffer, o: TranscribeOpts): Promise<{ text: string; language: string | null; confidence: number }> {
     const j = await post(
         '/speech-to-text',
-        audioForm(audio, o.mimeType || 'audio/webm', {
-            model: STT_MODEL(),
-            mode: 'transcribe',
-            language_code: o.language && isLanguage(o.language) ? o.language : 'unknown',
-        }),
+        audioForm(audio, o.mimeType || 'audio/webm', sttFields(o)),
         { signal: o.signal, attemptMs: 45_000, what: 'Saaras', feature: o.feature, estimateInr: sttInr(o.seconds ?? audioSeconds(audio)) },
     );
     const text = String(j?.transcript ?? '').replace(/\s+/g, ' ').trim();

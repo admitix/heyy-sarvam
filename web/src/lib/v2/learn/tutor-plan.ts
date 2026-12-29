@@ -237,6 +237,27 @@ export type TutorChapter = {
   tier?: "intro" | "walkthrough";
 };
 
+/**
+ * An explain-back check ("Your turn"): asked after chapter `after` ends. The learner explains the idea in their own
+ * words (spoken or typed); the courses API scores the key points and replies (POST lessons/:id/checks/:id/answer).
+ */
+export type ExplainCheck = {
+  /** "cp1".."cp4". */
+  id: string;
+  /** The chapter id it follows. */
+  after: string;
+  kind: "explain" | "apply";
+  /** The spoken question (English, TTS-safe). */
+  question: string;
+  ideal: string;
+  points: { id: string; text: string; must: boolean }[];
+  hint: string;
+  misconceptions?: string[];
+  terms?: string[];
+  /** The question's clip, attached by the loader (narration endpoint until recorded). */
+  audio?: StepAudio;
+};
+
 export type TutorPlan = {
   /** "<track-slug>/<lesson-slug>", or "practise/<surface>/<slug>" for a practise item. */
   lesson: string;
@@ -259,6 +280,8 @@ export type TutorPlan = {
   /** The voice the audio is rendered with (Bulbul speaker). */
   voice: string;
   chapters: TutorChapter[];
+  /** Explain-back checks, in plan order (course lessons only). The tutor drops any whose `after` chapter is missing. */
+  explainChecks?: ExplainCheck[];
   /** Set by the loader when an unreviewed draft is shown (development only). */
   draft?: boolean;
   /** Set by the loader: the plan has lines in the Indian recording, so the tutor offers the voice menu. */
