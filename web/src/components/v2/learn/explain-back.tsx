@@ -11,6 +11,9 @@
  * `variant="inline"`: "Talk it through · 2 min call", a pill on a week's checkpoint node in the course map (the call
  * is about that week's last lesson). Shown only to signed-in learners with the feature on.
  *
+ * Pressing the pill opens the dialog on a "Before you call" step first: what the call is, and the allowance (calls a
+ * day, minutes a call, calls left today) from coach/voice/status. Only "Start the call" asks for the mic.
+ *
  * The call dialog is portalled to document.body, so it sits above the page (the map's pill wrappers disable pointer
  * events and make their own stacking context) and above the ContinueBar (z-60). Escape ends a live call, then closes.
  */
@@ -22,9 +25,17 @@ import { PUBLIC_API } from "@/lib/api-base";
 import { SESSION_HEADER, coachFetch } from "@/lib/session";
 import { controlTutor } from "@/lib/v2/learn/tutor-control";
 
-type Status = { enabled: boolean; signedIn: boolean; maxSeconds: number };
+type Status = {
+  enabled: boolean;
+  signedIn: boolean;
+  maxSeconds: number;
+  /** Calls a day for this account, and how many are left today (null when unknown). */
+  callsPerDay?: number | null;
+  callsLeft?: number | null;
+  pro?: boolean;
+};
 type Line = { role: "you" | "coach"; text: string };
-type Phase = "idle" | "starting" | "connecting" | "live" | "ended" | "error";
+type Phase = "idle" | "confirm" | "starting" | "connecting" | "live" | "ended" | "error";
 type Agent = { stop: () => Promise<void> };
 
 const BASE = `${PUBLIC_API}/coach/voice`;
@@ -49,8 +60,8 @@ function micMessage(err: unknown) {
 
 /** One status request shared by every ExplainBack on the page (the map mounts one per checkpoint), for 30 s. */
 let statusReq: { at: number; p: Promise<Status | null> } | null = null;
-function loadStatus(): Promise<Status | null> {
-  if (!statusReq || Date.now() - statusReq.at > 30_000)
+function loadStatus(fresh = false): Promise<Status | null> {
+  if (fresh || !statusReq || Date.now() - statusReq.at > 30_000)
     statusReq = {
       at: Date.now(),
       p: coachFetch(`${BASE}/status`, { cache: "no-store" })
@@ -62,6 +73,8 @@ function loadStatus(): Promise<Status | null> {
 }
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.max(0, s % 60)).padStart(2, "0")}`;
+/** 120 -> "2 minutes", 90 -> "1:30 minutes". */
+const minutes = (s: number) => (s % 60 === 0 ? `${s / 60} minute${s === 60 ? "" : "s"}` : `${clock(s)} minutes`);
 
 export function ExplainBack({
   lessonKey,
@@ -82,7 +95,7 @@ export function ExplainBack({
   const [error, setError] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [speaking, setSpeaking] = useState<"coach" | "you" | null>(null);
-  const [left, setLeft] = useState(180);
+  const [secsLeft, setLeft] = useState(180);
   const agent = useRef<Agent | null>(null);
   const session = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -117,6 +130,8 @@ export function ExplainBack({
       }).catch(() => undefined);
     setSpeaking(null);
     setPhase((p) => (p === "error" ? p : next));
+    // A call was used (or given back): the next "Before you call" shows the new count.
+    if (s) statusReq = null;
   }, []);
 
   // Leaving the page ends the call (and records it).
@@ -135,6 +150,7 @@ export function ExplainBack({
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
   }, [lines]);
 
+  /** The pill: open the dialog on "Before you call", with a fresh allowance. Nothing is spent yet. */
   const start = async () => {
     if (!status) return;
     if (!status.signedIn) {
@@ -143,6 +159,15 @@ export function ExplainBack({
     }
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setOpen(true);
+    setError(null);
+    setLines([]);
+    setPhase("confirm");
+    const s = await loadStatus(true);
+    if (s) setStatus(s);
+  };
+
+  /** "Start the call": the mic, then the session, then the agent. */
+  const begin = async () => {
     setError(null);
     setLines([]);
     setPhase("starting");
@@ -270,19 +295,24 @@ export function ExplainBack({
 
   if (!status?.enabled || (variant === "inline" && !status.signedIn)) return null;
   const busy = phase === "starting" || phase === "connecting" || phase === "live";
+  const maxS = status.maxSeconds || 180;
+  const perDay = status.callsPerDay ?? null;
+  const left = status.callsLeft ?? null;
+  const noneLeft = left !== null && left <= 0;
+  const title = variant === "inline" ? "Talk it through" : "Explain it back";
   return (
     <>
       {!open && variant === "inline" && (
         <button
           type="button"
           onClick={() => void start()}
-          aria-label={`Talk it through: a 2-minute voice call about week ${week ?? ""}`.trim()}
+          aria-label={`Talk it through: a ${Math.max(1, Math.round(maxS / 60))}-minute voice call about week ${week ?? ""}`.trim()}
           className="pointer-events-auto inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border-2 border-[var(--lv2-ink)] bg-[var(--lv2-card)] pl-1 pr-3 text-[13px] font-semibold text-[var(--lv2-ink)] shadow-[0_3px_0_var(--lv2-ink)] transition active:translate-y-[2px] active:shadow-none"
         >
           <span aria-hidden className="grid size-6 place-items-center rounded-full bg-[var(--lv2-chip)] text-[var(--lv2-volt)]">
             <Phone size={12} />
           </span>
-          Talk it through · 2 min<span className="max-sm:hidden">&nbsp;call</span>
+          Talk it through · {Math.max(1, Math.round(maxS / 60))} min<span className="max-sm:hidden">&nbsp;call</span>
         </button>
       )}
       {!open && variant === "floating" && (
@@ -304,7 +334,7 @@ export function ExplainBack({
           className="lv2 pointer-events-auto fixed inset-0 z-[120] flex items-end justify-center bg-[rgba(5,6,5,0.6)] p-0 sm:items-center sm:p-6"
           role="dialog"
           aria-modal="true"
-          aria-label="Explain it back call"
+          aria-label={`${title} call`}
           onClick={(e) => {
             if (e.target === e.currentTarget && !busy) close();
           }}
@@ -312,8 +342,9 @@ export function ExplainBack({
           <div className="flex max-h-[85vh] w-full max-w-[520px] flex-col rounded-t-2xl border border-[#2a2a24] bg-[#11110e] text-[#ecebe4] shadow-2xl sm:rounded-2xl">
             <div className="flex items-center justify-between border-b border-[#2a2a24] px-5 py-3.5">
               <div>
-                <p className="lv2-mono text-[11px] uppercase tracking-[0.14em] text-[#8f8b80]">Explain it back</p>
+                <p className="lv2-mono text-[11px] uppercase tracking-[0.14em] text-[#8f8b80]">{title}</p>
                 <p className="text-[14px]">
+                  {phase === "confirm" && "Before you call"}
                   {phase === "starting" && "Getting the mic ready\u2026"}
                   {phase === "connecting" && "Calling your examiner\u2026"}
                   {phase === "live" && (speaking === "coach" ? "Examiner is speaking" : "Your turn: explain it")}
@@ -323,8 +354,8 @@ export function ExplainBack({
               </div>
               <div className="flex items-center gap-3">
                 {phase === "live" && (
-                  <span className={`lv2-mono text-[13px] tabular-nums ${left <= 30 ? "text-[#ff8a5c]" : "text-[#d6ff2e]"}`} aria-label="Time left">
-                    {clock(Math.max(0, left))}
+                  <span className={`lv2-mono text-[13px] tabular-nums ${secsLeft <= 30 ? "text-[#ff8a5c]" : "text-[#d6ff2e]"}`} aria-label="Time left">
+                    {clock(Math.max(0, secsLeft))}
                   </span>
                 )}
                 <button ref={closeBtn} type="button" onClick={close} aria-label="Close" className="rounded-full p-1.5 text-[#8f8b80] hover:text-[#ecebe4]">
@@ -333,6 +364,28 @@ export function ExplainBack({
               </div>
             </div>
             <div ref={scroller} className="min-h-[180px] flex-1 space-y-3 overflow-y-auto px-5 py-4" aria-live="polite">
+              {phase === "confirm" && (
+                <div className="space-y-3">
+                  <p className="text-[14px] leading-relaxed text-[#d8d4c6]">
+                    A live voice call with your coach. You explain the idea in your own words, the coach asks two short follow-ups and tells you how
+                    you did.
+                  </p>
+                  <div role="note" className="rounded-xl border border-[#d6ff2e]/40 bg-[#d6ff2e]/[0.07] px-4 py-3">
+                    <p className="lv2-mono text-[11px] uppercase tracking-[0.14em] text-[#d6ff2e]">{status.pro ? "Your plan" : "Free account"}</p>
+                    <p className="mt-1 text-[15px] font-semibold text-[#ecebe4]">
+                      {perDay !== null ? `${perDay} call${perDay === 1 ? "" : "s"} a day, ` : ""}up to {minutes(maxS)} each
+                    </p>
+                    {left !== null && perDay !== null && (
+                      <p className="mt-0.5 text-[13px] text-[#c6c2b4]">
+                        {noneLeft ? "No calls left today. Try again tomorrow." : `${left} of ${perDay} left today.`}
+                      </p>
+                    )}
+                    <p className="mt-2 text-[12.5px] leading-snug text-[#8f8b80]">
+                      The call ends on its own at {clock(maxS)}. Starting it uses one call, even if you end it early. A call that never connects is not counted.
+                    </p>
+                  </div>
+                </div>
+              )}
               {phase === "live" && (
                 <div className="flex items-center gap-2 text-[12px] text-[#8f8b80]">
                   <span className={`inline-block h-2.5 w-2.5 rounded-full ${speaking === "coach" ? "animate-pulse bg-[#d6ff2e]" : "bg-[#3a3a32]"}`} aria-hidden />
@@ -348,11 +401,25 @@ export function ExplainBack({
                 </p>
               ))}
               {phase === "error" && error && <p className="text-[14px] text-[#ff8a5c]">{error}</p>}
-              {(phase === "starting" || phase === "connecting") && <p className="text-[13px] text-[#8f8b80]">Allow the microphone when the browser asks. The call lasts up to 3 minutes.</p>}
+              {(phase === "starting" || phase === "connecting") && <p className="text-[13px] text-[#8f8b80]">Allow the microphone when the browser asks. The call lasts up to {minutes(maxS)}.</p>}
               {phase === "ended" && lines.length === 0 && <p className="text-[13px] text-[#8f8b80]">The call ended before anyone spoke.</p>}
             </div>
             <div className="flex items-center justify-end gap-3 border-t border-[#2a2a24] px-5 py-3.5">
-              {busy ? (
+              {phase === "confirm" ? (
+                <>
+                  <button type="button" onClick={close} className="lv2-mono rounded-full px-4 py-1.5 text-[12px] font-semibold uppercase text-[#c6c2b4] hover:text-[#ecebe4]">
+                    Not now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void begin()}
+                    disabled={noneLeft}
+                    className="lv2-mono inline-flex items-center gap-2 rounded-full bg-[#d6ff2e] px-4 py-1.5 text-[12px] font-semibold uppercase text-[#0a0a08] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Phone size={14} aria-hidden /> Start the call
+                  </button>
+                </>
+              ) : busy ? (
                 <button
                   type="button"
                   onClick={() => void finish()}

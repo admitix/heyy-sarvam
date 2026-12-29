@@ -48,7 +48,7 @@ export const LIMIT_MESSAGES: Record<LimitKind, string> = {
     grade: 'That is a lot of reviews for one day. Try again tomorrow.',
     dictate: 'You have used today\u2019s spoken answers. You can still type your answer.',
     document: 'Starting a course from a document is limited today. Try again tomorrow, or type the topic instead.',
-    voice_call: 'You have had today\u2019s two Explain it back calls. Try again tomorrow.',
+    voice_call: 'You have used today\u2019s voice calls. Try again tomorrow.',
     goal: 'You have changed your goal a lot today. Your current plan still works; try again tomorrow.',
     check: 'You have answered a lot of questions today. The lesson goes on; questions are back tomorrow.',
 };

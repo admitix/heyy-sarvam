@@ -21,7 +21,7 @@ import { BudgetError, GST, PersonCapError, asPerson, ledger as defaultLedger } f
 import { isLanguage, languageOf } from '../../services/sarvam/sarvam';
 import { AccountGuard, LearnerGuard, LearnerThrottlerGuard, SignInMessage } from '../access/access.guard';
 import { ACCESS_POLICY, type AccessPolicy } from '../access/access-policy';
-import { LimitError, UsageLimits } from '../access/usage-limits';
+import { LimitError, UsageLimits, readLimit } from '../access/usage-limits';
 import { CoachClarifyService } from './coach-clarify.service';
 import type { LessonContext } from './context/lesson-context';
 /**
@@ -127,7 +127,8 @@ type Refuse = { status: number; code: string; message: string };
 const refuse = (status: number, code: string, message: string): Refuse => ({ status, code, message });
 const SESSION_TTL_MS = 120_000;
 export type VoiceDeps = {
-    limits: Pick<UsageLimits, 'take' | 'release'>;
+    /** `counts`, when given, lets status() say how many calls are left today. */
+    limits: Pick<UsageLimits, 'take' | 'release'> & Partial<Pick<UsageLimits, 'counts'>>;
     ledger: Pick<typeof defaultLedger, 'ensure' | 'record'>;
     lessonFor: (key: string) => Promise<LessonContext | null>;
     access: Pick<AccessPolicy, 'lessonKeyWeek' | 'needsPro' | 'isPro'>;
@@ -143,9 +144,22 @@ export class ExplainBack {
     get cfg() {
         return readVoiceConfig(this.d.env());
     }
-    status(who: { id: string; account: boolean; email?: string }) {
+    /**
+     * Whether the call is on for this learner, and the allowance shown before a call starts: calls a day, calls left
+     * today and the plan. The same allowance applies to every plan for now; `pro` lets the dialog name it.
+     */
+    async status(who: { id: string; account: boolean; email?: string }) {
         const c = this.cfg;
-        return { enabled: voiceAllowed(c, who), signedIn: who.account, maxSeconds: c.maxSeconds };
+        const enabled = voiceAllowed(c, who);
+        const perDay = readLimit('voice_call', this.d.env()).perDay ?? null;
+        let callsLeft: number | null = null;
+        let pro = false;
+        if (enabled) {
+            const used = this.d.limits.counts ? await this.d.limits.counts('voice_call', who.id).catch(() => null) : null;
+            if (used && perDay !== null) callsLeft = Math.max(0, perDay - used.day);
+            pro = await this.d.access.isPro(who.id).catch(() => false);
+        }
+        return { enabled, signedIn: who.account, maxSeconds: c.maxSeconds, callsPerDay: perDay, callsLeft, pro };
     }
     private sweep() {
         const now = this.d.now();
@@ -317,8 +331,8 @@ export class ExplainBackController {
     @UseGuards(LearnerGuard, LearnerThrottlerGuard)
     @SkipThrottle({ default: false })
     @Throttle({ default: { ttl: 60_000, limit: 30 } })
-    status(@Req() req: { coachUser: { id: string; account: boolean; email?: string } }) {
-        return { message: 'Explain it back status.', statusCode: HttpStatus.OK, data: this.svc.status(req.coachUser) };
+    async status(@Req() req: { coachUser: { id: string; account: boolean; email?: string } }) {
+        return { message: 'Explain it back status.', statusCode: HttpStatus.OK, data: await this.svc.status(req.coachUser) };
     }
     @Post('start')
     @UseGuards(AccountGuard, LearnerThrottlerGuard)
