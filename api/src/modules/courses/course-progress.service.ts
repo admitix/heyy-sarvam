@@ -539,13 +539,14 @@ export class CourseProgressService {
     async week(learnerId: string | null, now = Date.now()): Promise<WeekView> {
         const today = istDay(now);
         const start = weekStartOf(today);
-        if (!learnerId) return weekView({ today, activity: {}, repairs: [], goalDays: DEFAULT_GOAL_DAYS, lastBefore: null });
-        const [{ days, lastBefore }, [wk], [goal]] = await Promise.all([
+        if (!learnerId) return weekView({ today, activity: {}, repairs: [], goalDays: DEFAULT_GOAL_DAYS, lastBefore: null, startedOn: null });
+        const [{ days, lastBefore }, [wk], [goal], [me]] = await Promise.all([
             this.activity(learnerId, start, today),
             this.db.query(`SELECT repairs::text[] AS repairs FROM learner_weeks WHERE learner_id = $1 AND week_start = $2::date`, [learnerId, start]),
             this.db.query(`SELECT profile->>'minutesPerDay' AS minutes FROM course_goals WHERE learner_id = $1 ORDER BY updated_at DESC LIMIT 1`, [learnerId]),
+            this.db.query(`SELECT to_char((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS d FROM learners WHERE id = $1`, [learnerId]),
         ]);
-        return weekView({ today, activity: days, repairs: wk?.repairs ?? [], goalDays: goalDaysOf(goal?.minutes), lastBefore });
+        return weekView({ today, activity: days, repairs: wk?.repairs ?? [], goalDays: goalDaysOf(goal?.minutes), lastBefore, startedOn: me?.d ?? today });
     }
 
     /** Repairs a missed day of this week (repairRefusal has the rules). Answers the new week, or why not. */
@@ -787,7 +788,8 @@ export async function checkReply(o: CheckReplyInput, signal: AbortSignal): Promi
 
 /* ── The weekly ring: pure parts ────────────────────────────────────── */
 
-export type WeekDay = { date: string; state: 'done' | 'missed' | 'repaired' | 'today' | 'future'; repairable: boolean };
+/** 'before': a past day before the learner's first visit (or every past day with no learner); never counted as missed. */
+export type WeekDay = { date: string; state: 'done' | 'missed' | 'repaired' | 'today' | 'future' | 'before'; repairable: boolean };
 export type WeekView = {
     weekStart: string;
     today: string;
@@ -830,7 +832,7 @@ export function goalDaysOf(minutes: unknown): number {
  * least two activities and a repair is left. "Welcome back" when the last active day before today is two or more days
  * ago.
  */
-export function weekView(o: { today: string; activity: Record<string, number>; repairs: string[]; goalDays: number; lastBefore: string | null }): WeekView {
+export function weekView(o: { today: string; activity: Record<string, number>; repairs: string[]; goalDays: number; lastBefore: string | null; startedOn?: string | null }): WeekView {
     const weekStart = weekStartOf(o.today);
     const todayActivities = o.activity[o.today] ?? 0;
     const repairs = o.repairs.filter((d) => d >= weekStart && d < o.today);
@@ -839,7 +841,7 @@ export function weekView(o: { today: string; activity: Record<string, number>; r
     const days: WeekDay[] = Array.from({ length: 7 }, (_, i) => {
         const date = addDays(weekStart, i);
         const state: WeekDay['state'] =
-            (o.activity[date] ?? 0) > 0 ? 'done' : repairs.includes(date) ? 'repaired' : date === o.today ? 'today' : date > o.today ? 'future' : 'missed';
+            (o.activity[date] ?? 0) > 0 ? 'done' : repairs.includes(date) ? 'repaired' : date === o.today ? 'today' : date > o.today ? 'future' : o.startedOn === null || (o.startedOn && date < o.startedOn) ? 'before' : 'missed';
         return { date, state, repairable: state === 'missed' && canRepair };
     });
     return {

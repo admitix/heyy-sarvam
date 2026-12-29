@@ -1255,6 +1255,7 @@ describe('weekly ring: distinct activities', () => {
                     { d: '2026-12-30', k: 'check:l1:cp1' },
                 ];
             }
+            if (/FROM learners/.test(sql)) return [{ d: '2026-12-01' }]; // started before this week
             return [];
         });
         const svc = new CourseProgressService({ query } as any, {} as any, {} as any);
@@ -1320,3 +1321,17 @@ describe('explain-back DTOs', () => {
         expect(errors(WeekRepairDto, { date: 'monday' }).length).toBeGreaterThan(0);
     });
 });
+
+describe('weekly ring: days before the learner started', () => {
+    const { weekView } = require('./course-progress.service');
+    it('shows no missed days for a visitor with no learner', () => {
+        const v = weekView({ today: '2026-12-29', activity: {}, repairs: [], goalDays: 5, lastBefore: null, startedOn: null });
+        expect(v.days[0]).toMatchObject({ date: '2026-12-28', state: 'before', repairable: false });
+        expect(v.days.some((d: any) => d.state === 'missed')).toBe(false);
+    });
+    it('marks days before the first visit as before, later empty days as missed', () => {
+        const v = weekView({ today: '2026-12-31', activity: { '2026-12-31': 2 }, repairs: [], goalDays: 5, lastBefore: null, startedOn: '2026-12-29' });
+        expect(v.days.slice(0, 4).map((d: any) => d.state)).toEqual(['before', 'missed', 'missed', 'done']);
+    });
+});
+

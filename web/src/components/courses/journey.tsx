@@ -354,7 +354,7 @@ function ContinueBar({ next, hidden }: { next: Journey["next"]; hidden: boolean 
 
 /* ── The week ring ──────────────────────────────────────────────────── */
 
-type DayState = "done" | "missed" | "repaired" | "today" | "future";
+type DayState = "done" | "missed" | "repaired" | "today" | "future" | "before";
 /** GET /courses/me/week: Monday to Sunday in IST. No points, no leaderboard. */
 type Week = {
   /** IST Monday and today, YYYY-MM-DD. */
@@ -477,8 +477,9 @@ function DayDot({ date, state, isToday, canRepair, onRepair }: { date: string; s
       ? "border-[var(--lv2-ink)] bg-[var(--lv2-volt)] text-[#0a0a08] ring-2 ring-[var(--lv2-ember)] ring-offset-2 ring-offset-[var(--lv2-card)]"
       : "border-[var(--lv2-ember)] bg-[var(--lv2-card)] text-[var(--lv2-ember)]",
     future: "border-[var(--lv2-line)] bg-[var(--lv2-paper-2)] text-[var(--lv2-muted)]",
+    before: "border-[var(--lv2-line)] bg-transparent text-[var(--lv2-muted)] opacity-60",
   }[shown];
-  const word = { done: "done", repaired: "repaired", missed: "missed", today: todayDone ? "today, done" : "today, not yet", future: "coming up" }[shown];
+  const word = { done: "done", repaired: "repaired", missed: "missed", today: todayDone ? "today, done" : "today, not yet", future: "coming up", before: "before you started" }[shown];
   const label = dayDate(date, { weekday: "short", day: "numeric", month: "short" });
   return (
     <li ref={scope} className="flex min-w-0 flex-col items-center gap-1.5">
