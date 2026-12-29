@@ -134,6 +134,30 @@ function labelCells() {
   return (tree: HastNode) => walk(tree);
 }
 
+/**
+ * A translated lesson is put back together from chunks with a blank line between them, and a chunk can end in the
+ * middle of a table. A blank line ends a GFM table, so the rest of its rows showed as text with pipes. Table rows
+ * split only by blank lines are joined again; a new table (a row then a delimiter row) and code blocks are left alone.
+ */
+export function joinTableRows(md: string): string {
+  if (!md.includes("|")) return md;
+  const lines = md.split("\n");
+  const row = (l: string) => /^\s*\|.*\|\s*$/.test(l);
+  const delim = (l: string) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(l);
+  const out: string[] = [];
+  let fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    out.push(l);
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    if (fence || !row(l)) continue;
+    let j = i + 1;
+    while (j < lines.length && lines[j].trim() === "") j++;
+    if (j > i + 1 && j < lines.length && row(lines[j]) && !delim(lines[j + 1] ?? "")) i = j - 1;
+  }
+  return out.join("\n");
+}
+
 export function Markdown({
   md,
   className = "",
@@ -149,7 +173,7 @@ export function Markdown({
   return (
     <div className={`lv2-prose ${stackTables ? "lv2-stack " : ""}${className}`}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={stackTables ? [labelCells] : undefined} components={componentsFor(idPrefix)}>
-        {md}
+        {joinTableRows(md)}
       </ReactMarkdown>
     </div>
   );
