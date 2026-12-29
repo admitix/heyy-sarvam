@@ -7,7 +7,7 @@
 An AI tutor that writes a full course on anything you ask for, teaches it out loud,
 and answers your doubts by voice, in 11 Indian languages. Built on Sarvam AI.
 
-[**Live site → heyy.coach**](https://heyy.coach) · Sarvam Year-End Hackathon 2026 · Track: _Resolution 04, Learn a New Skill_
+[**Live site → heyy.coach**](https://heyy.coach) · [**Demo video (3.5 min)**](https://drive.google.com/file/d/1GQNqY-jAXloyfWGocCyJAmAQqM_ZRV4K/view?usp=sharing) · Sarvam Year-End Hackathon 2026 · Track: _Resolution 04, Learn a New Skill_
 
 <img src="https://heyy.coach/course-media/docs/home.jpg" alt="heyy.coach home page: type any subject and get a course" width="900">
 
@@ -54,6 +54,8 @@ the language they spoke.
 </p>
 
 ## Try it
+
+Watch the [demo video](https://drive.google.com/file/d/1GQNqY-jAXloyfWGocCyJAmAQqM_ZRV4K/view?usp=sharing) (3.5 min, recorded on the live site), or try it yourself:
 
 1. Open **[heyy.coach](https://heyy.coach)** and pick your language at the top.
 2. Open any course and its first lesson (no account needed), then press **Teach me this lesson**.
